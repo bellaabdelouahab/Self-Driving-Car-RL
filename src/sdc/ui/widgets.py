@@ -827,7 +827,7 @@ class Card(Button):
         width = max(
             text_width(self.text, ui, TITLE, bold=True), *(text_width(s, ui) for s in lines)
         )
-        return max(width + 4 * PAD * ui, 240 * ui), 3.2 * ROW * ui + 0.8 * ROW * ui * len(lines)
+        return max(width + 4 * PAD * ui, 260 * ui), 3.2 * ROW * ui + 0.8 * ROW * ui * len(lines)
 
     def make(self) -> None:
         radius = RADIUS * 1.4 * self.ui
@@ -849,6 +849,8 @@ class Card(Button):
             face.color = PRESS if self.pressed else (HOVER if lit else FACE)
             _fit(mark, Rect(r.x + pad, r.y + r.h - pad - 3 * ui, 3 * ROW * ui * 0.5, 3 * ui))
             title.text, title.font_size = self.text, TITLE * ui
+            if title.content_width > r.w - 2 * pad:  # the estimate was short: never overflow
+                title.font_size = TITLE * ui * (r.w - 2 * pad) / title.content_width
             title.position = (r.x + pad, r.y + r.h - pad - 0.9 * ROW * ui, 0)
             about.text, about.font_size = self.about, FONT * ui
             about.anchor_y = "top"

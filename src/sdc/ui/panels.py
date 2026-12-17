@@ -14,6 +14,7 @@ from sdc.sim.rewards import RewardWeights
 from sdc.training.library import RunInfo, list_runs
 from sdc.ui.editor import WIDTH_RANGE
 from sdc.ui.menu import Tab
+from sdc.ui.themes import THEMES
 from sdc.ui.widgets import (
     DIM,
     FAINT,
@@ -374,6 +375,7 @@ def tracks_tab(v: Viewer) -> Tab:
 
         return run
 
+    look = theme_choice(v)
     width = Slider("Road width", *WIDTH_RANGE, tool.width, tool.set_width, "{:.1f} m", 0.1)
 
     def update() -> None:
@@ -381,6 +383,7 @@ def tracks_tab(v: Viewer) -> Tab:
         kind = "loop" if track.closed else "open"
         where = f"{v.track_index + 1} of {len(v.tracks)}"
         shown.text = f"{track.spec.id}: {kind}, {track.length:.0f} m   ({where})"
+        look.set(THEMES.index(v.theme.name))
         if width.value != tool.width:  # Shift+wheel changes it too
             width.value = tool.width
             width.refresh()
@@ -392,6 +395,7 @@ def tracks_tab(v: Viewer) -> Tab:
         Heading("On show"),
         shown,
         Row(Button("Next track", v.next_track, key="N"), Button("Random track", v.generate_track)),
+        look,
         Label(
             f"the first {min(evaluation, 4)} are test tracks, never practised on", FAINT, size=SMALL
         ),
@@ -410,14 +414,21 @@ def tracks_tab(v: Viewer) -> Tab:
     return Tab("Tracks", body, update, "Build a track", "pick one, or draw your own")
 
 
+def theme_choice(v: Viewer) -> Choice:
+    names = [name.capitalize() for name in THEMES]
+    return Choice(names, THEMES.index(v.theme.name), lambda i: v.set_theme(THEMES[i]))
+
+
 def view_tab(v: Viewer) -> Tab:
     focus = note(width=24)
+    look = theme_choice(v)
     sensors = Toggle("Sensor beams", v.show_sensors, v.set_sensors)
     follow = Toggle("Follow the car", v.camera.following, v.follow)
 
     def update() -> None:
         sync(follow, v.camera.following)
         sync(sensors, v.show_sensors)
+        look.set(THEMES.index(v.theme.name))
         focus.text = f"watching car {v.focus + 1} of {v.scene.n}"
 
     shown = v.env.n if v.env.n in CAR_COUNTS else CAR_COUNTS[-1]
@@ -429,6 +440,8 @@ def view_tab(v: Viewer) -> Tab:
             lambda i: v.set_cars(CAR_COUNTS[i]),
         ),
         Row(focus, Button("Next car", v.next_car, key="Tab"), stretch=False),
+        Heading("Track look"),
+        look,
         Heading("Display"),
         Row(sensors, follow),
         Button("Fit the track in view", v.fit, key="F"),

@@ -487,7 +487,7 @@ The command the app shows, pinned to an exact commit:
 `worker.py` uses only the standard library until it has installed everything else:
 
 1. Checks its own SHA-256 against `--sha256`, so a modified file refuses to run.
-2. Checks the Python version. The package supports 3.10–3.12, because cloud platforms differ, even though local development uses 3.11.
+2. Checks the Python version. The package supports 3.10–3.13, because cloud platforms differ (Kaggle runs 3.13).
 3. Installs the package at the exact commit: `pip install "sdc[train] @ git+https://github.com/<owner>/<repo>@<commit-sha>"`.
    - The `[train]` extra does **not** pin TensorFlow. The worker uses the platform's preinstalled, GPU-matched TensorFlow if it is 2.16 or newer, and only installs one if it is missing or too old.
    - Re-running it is safe.
@@ -664,7 +664,7 @@ Training runs in a separate process. The window receives stats and episodes thro
 - **v1 legacy:** the old code, with its safety fixes, lives on the `legacy-main` branch and the `v1-legacy` tag, and was removed from `main`. The old `.h5` models belong to v1 and are not compatible with v2.
 - **Git holds code, settings, sample tracks, car images and fonts only.** Runs, models and episode libraries live in the data folder and on the server, and are git-ignored.
 - `pyproject.toml` with optional extras `[train]` (no TensorFlow pin, for the cloud) and `[app]`, plus a `dev` dependency group. Source in `src/sdc/`. uv manages the environment, and its universal `uv.lock` pins exact versions on every platform.
-- Python: 3.11 for local development; the package supports 3.10–3.12.
+- Python: 3.12 for local development; the package supports 3.10–3.13.
 - Dependencies: Keras 3, TensorFlow ≥ 2.16, numpy, numba, scipy (distance transform), Pillow, scikit-image (contours), Gymnasium, pyglet 2.1, websockets, platformdirs. Development only: pytest, ruff, Stable-Baselines3.
 - ruff (lint + format), pytest, type hints, and `logging` instead of `print`.
 - GitHub Actions runs lint and tests on every PR.
@@ -734,6 +734,7 @@ Each phase is one or more PRs and leaves `main` working. Learning comes before t
 | 8 | **Cloud**: throughput benchmark; offline worker + import (step A); then live via quick tunnel; then relay once the server is known | A Kaggle run imports cleanly; a live run streams and survives a reconnect |
 | 9 | **Generalist**: context sampling, reward relabelling, staged curriculum | One SAC model drives several car profiles, drift on and off, and changes style with the reward weights |
 | 10 | **Hardening for the real world**: `hardware` observation profile, domain randomisation over noise, latency and physics | Good evaluation with the hardware profile under randomisation |
+| 12 | **Showcase**: a built-in trained driver, a beginner-friendly menu, track themes and realistic props, a README and demo GIF | Someone new runs `sdc demo` and understands the app without help |
 | 11 | **Robotics bridge** (later) | Policy runs in a ROS 2 node in simulation |
 
 DDQN stays as the first agent: it is simpler to get right, it proves the pipeline, and it continues the project's original idea. SAC becomes the main agent from Phase 6.
