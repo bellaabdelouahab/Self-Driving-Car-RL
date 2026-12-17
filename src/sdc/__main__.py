@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 from sdc import __version__
 from sdc.paths import data_dir
 
+THEME_NAMES = ("circuit", "street", "rally", "night")
+
 if TYPE_CHECKING:
     from sdc.training.trainer import TrainSettings
 
@@ -34,6 +36,8 @@ def build_parser() -> argparse.ArgumentParser:
     drive = commands.add_parser("drive", help="drive a car yourself (arrows, Space)")
     drive.add_argument("run", nargs="?", help="a run whose policy drives the other cars")
     drive.add_argument("--cars", type=int, help="cars on track (default 1, or 4 with a run)")
+    for p in (view, drive):  # names as in ui/themes.py, listed here so --help stays fast
+        p.add_argument("--theme", choices=THEME_NAMES, default="circuit", help="track look")
     commands.add_parser("runs", help="list the runs in the data folder")
     replay = commands.add_parser("replay", help="watch a run's recorded evaluation drives")
     replay.add_argument("run")
@@ -322,6 +326,7 @@ def main(argv: list[str] | None = None) -> int:
             follow=args.follow,
             train_settings=trainer_settings,
             run_settings=settings,
+            theme=args.theme,
         )
     elif args.command == "drive":
         from sdc.paths import runs_dir
@@ -329,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
 
         policy = runs_dir() / args.run / "best.keras" if args.run else None
         cars = args.cars or (4 if args.run else 1)
-        watch(policy, cars=cars, human=True, run_settings=run_settings(args.run))
+        watch(policy, cars=cars, human=True, run_settings=run_settings(args.run), theme=args.theme)
     elif args.command == "runs":
         list_runs()
     elif args.command == "replay":
