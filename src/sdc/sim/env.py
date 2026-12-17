@@ -247,7 +247,8 @@ class BatchedEnv:
         self.dt = 1.0 / s.physics_hz
         self.agent_dt = 1.0 / s.agent_hz
         self.samples = outline_samples(car.footprint, s.collision_spacing)
-        self.lidar = Lidar(s.lidar, mount=(float(np.max(car.footprint[:, 0])), 0.0))
+        nose, tail = float(np.max(car.footprint[:, 0])), float(np.min(car.footprint[:, 0]))
+        self.lidar = Lidar(s.lidar, mount=(nose, 0.0), rear=(tail, 0.0))
         self.scan_every = max(1, round(s.agent_hz / s.lidar.scan_hz))
         self.weights = s.rewards.vector()
         # None: every car drives with `weights` and `settings.drift`; set, each episode draws

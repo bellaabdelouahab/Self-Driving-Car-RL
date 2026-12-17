@@ -29,7 +29,6 @@ from sdc.sim.env import (
     motion_inputs,
     onset_steps,
 )
-from sdc.sim.lidar import beam_angles
 from sdc.sim.physics import GRAVITY, STOP_SPEED, drift_params, grip_params
 from sdc.sim.track import Track
 
@@ -75,8 +74,8 @@ class JaxEnv:
         self.max_yaw_rate = ref.max_yaw_rate
         self.samples = jnp.asarray(outline_samples(car.footprint, s.collision_spacing))
         self.radius = float(np.max(np.linalg.norm(np.asarray(self.samples), axis=1)))
-        self.mount = ref.lidar.mount
-        self.angles = jnp.asarray(beam_angles(s.lidar.beams, s.lidar.fov_deg))
+        self.mounts = jnp.asarray(ref.lidar.mounts)
+        self.angles = jnp.asarray(ref.lidar.angles)
         self.scan_every = ref.scan_every
         self.dt, self.agent_dt = ref.dt, ref.agent_dt
 
@@ -87,7 +86,7 @@ class JaxEnv:
 
     def lidar(self, c: Cars, key: jax.Array | None = None) -> jax.Array:
         return lidar.scan(
-            self.tracks, self.res, self.settings.lidar, self.mount, self.angles, c, key
+            self.tracks, self.res, self.settings.lidar, self.mounts, self.angles, c, key
         )
 
     def observe(self, c: Cars, key: jax.Array) -> jax.Array:

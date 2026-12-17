@@ -5,6 +5,7 @@ import pytest
 
 from sdc.sim.car import Car
 from sdc.sim.env import BatchedEnv, EnvSettings
+from sdc.sim.lidar import LidarSettings
 from sdc.sim.track_gen import TrackPool
 from sdc.training.trainer import Throttle, Trainer
 from sdc.ui.scene import Scene
@@ -43,15 +44,17 @@ def test_trainer_reports_what_the_ui_needs(tmp_path):
     assert got["done"][0]["transitions"] == trainer.transitions
 
 
-def test_scene_beams_start_on_the_car_and_reach_the_scan():
-    env = BatchedEnv(Car.builtin(), TrackPool(1, seed=2).tracks[0], EnvSettings(cars=3), seed=0)
+@pytest.mark.parametrize("rear", [False, True])
+def test_scene_beams_start_on_the_car_and_reach_the_scan(rear):
+    s = EnvSettings(cars=3, lidar=LidarSettings(fov_deg=360, rear_sensor=rear))
+    env = BatchedEnv(Car.builtin(), TrackPool(1, seed=2).tracks[0], s, seed=0)
     env.reset()
     scene = Scene.from_env(env, np.zeros(3))
-    origin, ends = scene.beams(1)
-    assert np.hypot(origin[0] - scene.x[1], origin[1] - scene.y[1]) == pytest.approx(
-        abs(env.lidar.mount[0])
-    )
-    assert np.linalg.norm(ends - origin, axis=1) == pytest.approx(env.scan[1])
+    starts, ends = scene.beams(1)
+    ahead = (starts - [scene.x[1], scene.y[1]]) @ [np.cos(scene.yaw[1]), np.sin(scene.yaw[1])]
+    assert ahead == pytest.approx(env.lidar.mounts[:, 0])
+    assert (ahead.min() < 0) == rear
+    assert np.linalg.norm(ends - starts, axis=1) == pytest.approx(env.scan[1])
     scene.update(
         {k: np.zeros(5) for k in ("x", "y", "yaw", "vx", "laps")} | {"scan": np.ones((5, 32))}
     )
