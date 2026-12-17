@@ -3,7 +3,7 @@ import pytest
 
 from sdc.ui.hud import LapTimer, lap_time
 from sdc.ui.input import InputRouter
-from sdc.ui.menu import KEY_1, KEY_ESCAPE, BottomMenu, Tab
+from sdc.ui.menu import KEY_1, KEY_ESCAPE, KEY_H, BottomMenu, Tab
 from sdc.ui.panels import GOALS
 from sdc.ui.welcome import Welcome
 from sdc.ui.widgets import (
@@ -18,6 +18,7 @@ from sdc.ui.widgets import (
     Rect,
     Row,
     Slider,
+    Switch,
     Toggle,
 )
 
@@ -273,3 +274,21 @@ def test_a_panel_too_tall_for_the_window_scrolls():
     assert panel.view.contains(last.x + 1, last.y + 1)
     assert menu.widget_at(last.x + 1, last.y + 1) is buttons[-1]
     assert not menu.on_mouse_scroll(790, 390, 0, 1)  # outside the panel: the camera zooms
+
+
+def test_switch_shows_one_child_and_reports_changes():
+    a, b = Button("a"), Button("bbbbbbbbbbbb")
+    sw = Switch(a, b)
+    assert list(sw.children()) == [a] and not sw.show(0)
+    assert sw.show(1) and list(sw.children()) == [b]
+    assert sw.measure(1.0) == b.measure(1.0)
+
+
+def test_menu_h_opens_help_and_icon_only_tabs_have_no_text():
+    tabs = [Tab("Watch", Column(Button("x")), icon="watch")]
+    tabs.append(Tab("Help", Column(Label("keys")), right=True, icon="help", icon_only=True))
+    menu = BottomMenu(tabs)
+    menu.layout(800, 600, 1.0)
+    assert menu.buttons[1].text == "" and menu.buttons[0].text == "Watch"
+    assert menu.buttons[1].rect.w < menu.buttons[0].rect.w
+    assert menu.on_key_press(KEY_H, 0) and menu.open == 1

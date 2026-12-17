@@ -164,7 +164,7 @@ class HudCard(Widget):
         values = (lap_no, lap_time(s.lap), lap_time(s.best))
         if s.lap is None:  # not timed: how far round instead
             values = (lap_no, f"{s.laps % 1:.0%}", "--")
-            heads = ("LAP", "ROUND", "BEST")
+            heads = ("LAP", "DONE", "BEST")
         col_w = (right - left) / 3
         y = top - 3.75 * ROW * ui
         for k in range(3):

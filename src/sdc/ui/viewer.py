@@ -172,7 +172,7 @@ class Viewer(pyglet.window.Window):
         self.draw_tool = DrawTool(self)
         self.menu = BottomMenu(tabs(self))
         self.hud = HudCard()
-        self.train_card = StatsCard("Training", 7)
+        self.train_card = StatsCard("Teaching", 5)
         self.draw_card = StatsCard("Drawing a track", 2, width=360)
         self.ui_batch = pyglet.graphics.Batch()
         self.top_batch = pyglet.graphics.Batch()  # the welcome screen, over everything
@@ -189,7 +189,7 @@ class Viewer(pyglet.window.Window):
                     "pick a goal and watch it\nlearn by trial and error",
                     self.teach,
                 ),
-                ("Build a track", "draw your own, or roll\na random one", self.build_tracks),
+                ("Build a track", "draw your own, or pick\na random one", self.build_tracks),
             ],
             on_close=self._layout_ui,
         )
@@ -342,7 +342,6 @@ class Viewer(pyglet.window.Window):
             self.draw_status = "stop training to draw"
             return
         self.stop_playback()
-        self.menu.close()
         self.camera.following = False
         self.draw_tool.start(stroke)
         self.draw_status = ""
@@ -742,14 +741,13 @@ class Viewer(pyglet.window.Window):
             value = s.get(key)
             return "-" if value in (None, "") else fmt.format(value)
 
+        done = s.get("transitions", 0) / s["goal"] if s.get("goal") else None
         return [
-            ("Run", str(s.get("run", ""))),
-            ("Steps", f"{num('transitions', '{:,}')} / {num('goal', '{:,}')}"),
-            ("Episodes", num("episodes", "{:,}")),
-            ("Exploring", num("epsilon")),
-            ("Score", num("score")),
-            ("Laps", num("laps")),
-            ("Test laps", f"{num('eval')}   best {num('best')}"),
+            ("Done", "-" if done is None else f"{done:.0%}"),
+            ("Practice drives", num("episodes", "{:,}")),
+            ("Laps per drive", num("laps", "{:.1f}")),
+            ("Best test drive", "-" if s.get("best") is None else f"{s['best']:.1f} laps"),
+            ("Trying new things", num("epsilon", "{:.0%}")),
         ]
 
     def hud_info(self) -> HudInfo:
@@ -757,15 +755,16 @@ class Viewer(pyglet.window.Window):
         sc, i = self.scene, min(self.focus, self.scene.n - 1)
         dt, pb = self.env.agent_dt, self.playback
         of = f"car {i + 1} of {sc.n}"
-        note, track = "", f"track {sc.track.spec.id}"
+        note, track = "", f"track {self.track_index + 1} of {len(self.tracks)}"
         key: Hashable
         if pb is not None:
             now, key = pb.t * dt, ("replay", pb.run.name, pb.transitions, pb.track)
             role, detail = "Replay", f"{pb.run.name}, {of}"
-            track = f"drive at {pb.transitions:,} steps, track {pb.track + 1} of {len(pb.episodes)}"
+            track = f"a test drive, track {pb.track + 1} of {len(pb.episodes)}"
         elif self.training is not None:
             now, key = 0.0, None
-            role, detail = "Training", f"learner {of}"
+            role, detail = "Learning", of
+            track = "practising on random tracks"
         else:
             now, key = self.sim_time, ("local", id(self.env), sc.track.spec.id)
             if self.human and i == 0:
@@ -774,8 +773,7 @@ class Viewer(pyglet.window.Window):
                 role = "AI driver"
                 detail = f"{self.driver_name}, {of}" if self.driver_name else of
             else:
-                role, detail = "Nobody driving", of
-            note = self.last_end.strip()
+                role, detail = "No driver yet", of
         self.lap_timer.update(sc.laps, now, key)
         timed = key is not None
         return HudInfo(
@@ -805,7 +803,9 @@ class Viewer(pyglet.window.Window):
         else:
             self.hud.show(self.hud_info())
         if self.training is not None:
-            self.train_card.show("Training", self.stats.get("status", ""), self.training_lines())
+            phases = {"starting": "getting ready", "training": "learning", "saving": "saving"}
+            plain = phases.get(self.stats.get("status", ""), "")
+            self.train_card.show("Teaching", plain, self.training_lines())
 
     def on_draw(self) -> None:
         self.clear()

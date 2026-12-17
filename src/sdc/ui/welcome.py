@@ -37,10 +37,7 @@ class Welcome(Widget):
         self.on_close = on_close
         self.title = Label("Self-driving cars", TEXT, bold=True, size=2.2 * FONT)
         self.about = Label("Cars that teach themselves to drive. What would you like to do?", DIM)
-        self.cards = [
-            Card(title, about, self._choose(action), key=str(i + 1))
-            for i, (title, about, action) in enumerate(choices)
-        ]
+        self.cards = [Card(title, about, self._choose(action)) for title, about, action in choices]
         self.footer = Label("Esc, or a click outside, to just look around", FAINT, size=SMALL)
         self.visible = True
         self.box = Rect()
