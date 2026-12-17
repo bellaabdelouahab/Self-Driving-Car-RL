@@ -29,6 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
     view.add_argument("--after", type=float, default=5.0, help="seconds to run before saving")
     view.add_argument("--follow", action="store_true", help="start following the first car")
     view.add_argument("--train-settings", help="settings file for Train > Start training")
+    demo = commands.add_parser("demo", help="watch the built-in racer drive")
+    demo.add_argument("--cars", type=int, default=4)
     drive = commands.add_parser("drive", help="drive a car yourself (arrows, Space)")
     drive.add_argument("run", nargs="?", help="a run whose policy drives the other cars")
     drive.add_argument("--cars", type=int, help="cars on track (default 1, or 4 with a run)")
@@ -290,7 +292,15 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(levelname)s %(name)s: %(message)s",
     )
-    # the app and the trainer get their own commands in later phases
+    if args.command in ("view", "drive", "demo", "runs", "replay"):
+        from sdc.paths import ensure_dir, runs_dir
+        from sdc.training.library import install_builtin
+
+        install_builtin(ensure_dir(runs_dir()))
+    if args.command == "demo":
+        args.command, args.run, args.follow = "view", "racer", True
+        args.screenshot = args.train_settings = None
+        args.after = 5.0
     if args.command == "train":
         train(args.run, args.transitions, args.settings)
     elif args.command == "view":

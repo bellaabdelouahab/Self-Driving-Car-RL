@@ -374,8 +374,9 @@ class Viewer(pyglet.window.Window):
     def chase(self, on: bool) -> None:
         """The view behind the focused car, turning with it, as if driving."""
         cam = self.camera
-        cam.chasing, cam.following = on, False
+        cam.chasing = on
         if on:
+            cam.following = False
             cam.scale = max(cam.scale, self.height / CHASE_VIEW)
         else:
             cam.angle = 0.0

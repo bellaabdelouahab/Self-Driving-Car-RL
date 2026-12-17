@@ -27,3 +27,4 @@ runs/
 .idea/
 .DS_Store
 Thumbs.db
+!src/sdc/assets/drivers/**/*.keras
