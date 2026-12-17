@@ -662,6 +662,37 @@ def test_crowd_curriculum_sets_how_many_people() -> None:
     assert 0.3 * full < people(0.999) < 0.7 * full
 
 
+def test_crowd_rises_on_the_cost_of_the_people_alone() -> None:
+    """The ceiling waits for enough episodes on both sides, then rises when those among
+    many people crash little more often than those among few, however often both crash,
+    once the car drives at all."""
+    from types import SimpleNamespace
+
+    from sdc.jax.training.trainer import CROWD_EPISODES, JaxTrainer
+    from sdc.sim.obstacles import ObstacleSettings
+
+    o = ObstacleSettings(per_10m=1.0, crowd_start=0.2, crowd_step=0.1, crowd_hold=0.1)
+    t = SimpleNamespace(
+        settings=SimpleNamespace(env=SimpleNamespace(obstacles=o)),
+        carry={"cars": SimpleNamespace(crowd=jnp.full(4, 0.2))},
+        crowd_counts=np.zeros(4),
+    )
+    t.carry["cars"]._replace = lambda crowd: SimpleNamespace(crowd=crowd, _replace=None)
+    rise = JaxTrainer._crowd
+    e = CROWD_EPISODES
+    # too few among many people yet: wait, and keep counting
+    assert rise(t, np.array([e - 10, e - 10, e, e]))["crowd"] == 0.2
+    # it can't drive yet: it holds
+    assert rise(t, np.array([10, 10, 0, 0]), laps=0.1)["crowd"] == 0.2
+    # both crash nearly always (walls), the people add little: it rises
+    row = rise(t, np.array([e, e, e, e]), laps=1.0)
+    assert row["crowd"] == pytest.approx(0.3) and row["crowd_gap"] == pytest.approx(0.0)
+    t.carry["cars"]._replace = lambda crowd: SimpleNamespace(crowd=crowd, _replace=None)
+    # the people cost a lot more crashes: it holds
+    row = rise(t, np.array([e, e, e, e // 2]), laps=1.0)
+    assert row["crowd"] == pytest.approx(0.3) and row["crowd_gap"] == pytest.approx(0.5)
+
+
 def test_modes_keep_a_large_crash_weight() -> None:
     for name, w in rewards.MODES.items():
         assert w.crash >= 10, name

@@ -63,6 +63,9 @@ class Replay:
 
 # `Cars` fields newer than some checkpoints, oldest first: a checkpoint missing k fields
 # lacks the last k
+STATS = 8  # per call: ended, laps, crashes, return; the crowd counts (`_crowd`)
+CROWD_EPISODES = 50
+CROWD_LAPS = 0.5  # laps an episode, on average, before the people get any more
 NEWER_CARS = ("history", "seen", "discs", "disc_v", "disc_pause", "crowd", "gate_phase")
 
 
@@ -141,6 +144,7 @@ class JaxTrainer:
         self.next_reweight = s.explore.reweight_every
         self.next_eval, self.next_checkpoint = s.eval_every, s.checkpoint_every
         self.next_log = s.log_every
+        self.crowd_counts = np.zeros(4)  # `_crowd`
         key = jax.random.key(s.seed)
         cars, obs = env.reset(key)
         # a generalist draws each car's reward weights as its episode starts (see generalist.py)
@@ -240,12 +244,20 @@ class JaxTrainer:
             }
             ret = carry["ret"] + generalist.combine(out.terms, weights)
             crashed = (out.end == End.CRASH) | (out.end == End.SPIN) | (out.end == End.STALL)
+            # the crowd curriculum compares episodes that ended among more than half the
+            # ceiling's people with those among fewer (`_crowd`)
+            share = (before.discs[..., 2] > 0).sum(-1) / jnp.maximum(env.obs_count[before.track], 1)
+            crowded = share > before.crowd / 2
             stats = jnp.stack(
                 [
                     done.sum(),
                     jnp.where(done, out.episode_laps, 0.0).sum(),
                     (crashed & done).sum(),
                     jnp.where(done, ret, 0.0).sum(),
+                    (done & crowded).sum(),
+                    (crashed & done & crowded).sum(),
+                    (done & ~crowded).sum(),
+                    (crashed & done & ~crowded).sum(),
                 ]
             )
             carry = {
@@ -307,7 +319,7 @@ class JaxTrainer:
             return {**carry, "sac": state, "key": key}, stats.mean(axis=0)
 
         def wait(carry: dict[str, Any]) -> tuple[dict[str, Any], jax.Array]:
-            return carry, jnp.full(3, jnp.nan)
+            return carry, jnp.full(3, jnp.nan)  # loss, q, entropy
 
         carry, learned = jax.lax.cond(carry["size"] >= ready_at, train, wait, carry)
         return carry, jnp.concatenate([driven.sum(axis=0), learned])
@@ -334,14 +346,14 @@ class JaxTrainer:
     def run(self) -> None:
         s = self.settings
         per_call = self.env.n * s.jax.steps_per_call  # type: ignore[union-attr]
-        sums, started, started_at = np.zeros(4), time.perf_counter(), self.transitions
+        sums, started, started_at = np.zeros(STATS), time.perf_counter(), self.transitions
         learned = np.full(3, np.nan)
         while self.transitions < s.transitions:
             self.carry, out = self._call(self.carry)
             out = np.asarray(out)
-            sums += out[:4]
-            if not np.isnan(out[4]):
-                learned = out[4:]
+            sums += out[:STATS]
+            if not np.isnan(out[STATS]):
+                learned = out[STATS:]
                 self.updates += self.updates_per_call
             if s.explore.learnability and self.updates >= self.next_reweight:
                 self._reweight()
@@ -374,7 +386,7 @@ class JaxTrainer:
                     },
                     "alpha": round(alpha, 4),
                     **self._explore_row(),
-                    **self._crowd(sums[2] / ended),
+                    **self._crowd(sums[4:8], sums[1] / ended),
                 }
                 self._write("train.csv", row)
                 log.info(" ".join(f"{k}={v}" for k, v in row.items()))
@@ -391,21 +403,31 @@ class JaxTrainer:
                     self.next_checkpoint += s.checkpoint_every
         self.checkpoint()
 
-    def _crowd(self, crash: float) -> dict[str, float]:
+    def _crowd(self, counts: np.ndarray, laps: float = np.inf) -> dict[str, float]:
         """The crowd curriculum (ObstacleSettings.crowd_start): raise the ceiling on the share
-        of people while the training crash rate stays below `crowd_hold`. Its log column."""
+        of people once episodes among many of them (over half the ceiling) crash no more than
+        `crowd_hold` more often than those among few. Crashes that have nothing to do with
+        people count on both sides, so it waits on the people alone; but not before the car
+        drives at all: CROWD_LAPS an episode. The counts gather
+        until each side has CROWD_EPISODES. Its log columns."""
         o = self.settings.env.obstacles
         if o.per_10m <= 0 or o.crowd_start >= 1:
             return {}
+        self.crowd_counts = self.crowd_counts + counts
+        many, many_crash, few, few_crash = self.crowd_counts
         cars = self.carry["cars"]
         level = float(cars.crowd[0])
-        if crash < o.crowd_hold and level < 1:
-            level = min(1.0, level + o.crowd_step)
-            self.carry = {
-                **self.carry,
-                "cars": cars._replace(crowd=jnp.full_like(cars.crowd, level)),
-            }
-        return {"crowd": round(level, 3)}
+        gap = float("nan")
+        if min(many, few) >= CROWD_EPISODES:
+            gap = many_crash / many - few_crash / few
+            self.crowd_counts = np.zeros(4)
+            if gap <= o.crowd_hold and laps >= CROWD_LAPS and level < 1:
+                level = min(1.0, level + o.crowd_step)
+                self.carry = {
+                    **self.carry,
+                    "cars": cars._replace(crowd=jnp.full_like(cars.crowd, level)),
+                }
+        return {"crowd": round(level, 3), "crowd_gap": round(gap, 3)}
 
     def _reweight(self) -> None:
         """Draw the scenarios by learnability from now on."""
