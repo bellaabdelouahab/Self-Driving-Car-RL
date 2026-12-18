@@ -5,7 +5,7 @@
 A rewrite of the 2022 project: a new simulator, new learners and a new app.
 
 **Try it**
-- `sdc demo` watches the built-in racer: 8.40 laps in 60 s on tracks it never trained on.
+- `sdc demo` watches the built-in racer: 8.40 laps in a 2-minute test drive on tracks it never trained on.
 - A welcome screen and plain-language modes: Watch, Drive, Teach, Tracks.
 - Track themes (Circuit, Street, Rally, Night) and realistic obstacles.
 
