@@ -1,17 +1,20 @@
 """Viewer: watch a policy drive, drive yourself, or watch a training run learn.
 
 Mouse: wheel zooms at the cursor, drag pans. Keys: F fit the track, C follow the focused car,
-V chase view, Tab next car, N next track, D draw a track, P pause, 1-5 menu panels,
-Esc close the panel or quit. In drive mode you drive car 1 with the arrows and Space
-(handbrake); a policy, if given, drives the others. Train > Start training runs a trainer in its
-own process and shows its cars instead. Drawn tracks are saved to the tracks folder and join the
-ones you can cycle through.
+V chase view, Tab next car, N next track, D draw a track, P pause, 1-5 the menu's modes (Watch,
+Drive, Teach, Tracks, View), Esc close the panel or quit. In drive mode you drive car 1 with the
+arrows and Space (handbrake); a policy, if given, drives the others. Teach > Start training runs
+a trainer in its own process and shows its cars instead. Drawn tracks are saved to the tracks
+folder and join the ones you can cycle through. Opened with nothing to show, it starts on a
+welcome screen with the four things you can do.
 """
 
 from __future__ import annotations
 
 import math
+import threading
 import time
+from collections.abc import Hashable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,14 +33,15 @@ from sdc.sim.rewards import RewardWeights
 from sdc.sim.track import Track, TrackSpec
 from sdc.sim.track_gen import TrackPool
 from sdc.training.demos import DemoRecorder
-from sdc.training.library import RunInfo
+from sdc.training.library import RunInfo, list_runs
 from sdc.ui.camera import Camera
 from sdc.ui.draw_tool import DrawTool
 from sdc.ui.drive import Keys, Steering
 from sdc.ui.editor import Stroke
+from sdc.ui.hud import HudCard, HudInfo, LapTimer, StatsCard
 from sdc.ui.input import InputRouter
 from sdc.ui.menu import BottomMenu
-from sdc.ui.panels import tabs
+from sdc.ui.panels import best_index, tabs
 from sdc.ui.playback import Playback
 from sdc.ui.props import (
     image_scale,
@@ -50,7 +54,8 @@ from sdc.ui.props import (
 from sdc.ui.scene import Scene
 from sdc.ui.themes import DEFAULT, Theme, bake, get_theme
 from sdc.ui.training import LocalTraining
-from sdc.ui.widgets import PAD, Box, Label
+from sdc.ui.welcome import Welcome
+from sdc.ui.widgets import PAD
 
 if TYPE_CHECKING:  # TensorFlow takes seconds to load; driving and drawing don't need it
     from sdc.agents.base import Agent
@@ -111,6 +116,7 @@ class Viewer(pyglet.window.Window):
         tracks: list[Track],
         human: bool = False,
         train_settings: TrainSettings | None = None,
+        welcome: bool = False,
         theme: str = DEFAULT,
     ) -> None:
         super().__init__(1280, 860, "sdc drive" if human else "sdc viewer", resizable=True)
@@ -126,10 +132,15 @@ class Viewer(pyglet.window.Window):
         self.speed = 1  # local: steps per tick; training: times real time. 0 = flat out
         self.show_sensors = True
         self.ui_setting = 1.0
-        self.last_terms = np.zeros(5)
+        self.last_terms = np.zeros(len(rewards.TERMS))
+        self.sim_time = 0.0  # seconds the window's own cars have driven, for lap times
+        self.lap_timer = LapTimer()
         self.training: LocalTraining | None = None
         self.playback: Playback | None = None
         self.library_status = ""
+        self.driver_name = ""  # the run whose policy drives, when one does
+        self.loaded: tuple[str, Any, Any] | None = None  # (run, env, agent) from watch_live
+        self.loading = ""  # the run watch_live is loading
         self.recorder: DemoRecorder | None = None
         self.train_status = ""  # how the last training run ended
         self.hand_cursor = False
@@ -155,16 +166,36 @@ class Viewer(pyglet.window.Window):
         self.beams: list[shapes.Line] = []
         self.hits: list[shapes.Circle] = []
         self.cars: list[pyglet.sprite.Sprite] = []
-        self.label = pyglet.text.Label("", x=12, y=12, color=(220, 220, 220, 255), dpi=96)
         self.camera = Camera(self.width, self.height)
         self._build_track()
         self.fit()
         self.draw_tool = DrawTool(self)
         self.menu = BottomMenu(tabs(self))
-        self.hud_label = Label("\n".join(" " * 30 for _ in range(6)))
-        self.hud = Box(self.hud_label)
+        self.hud = HudCard()
+        self.train_card = StatsCard("Teaching", 5)
+        self.draw_card = StatsCard("Drawing a track", 2, width=360)
         self.ui_batch = pyglet.graphics.Batch()
-        self.router = InputRouter(self.menu, self.draw_tool, CameraControls(self), Shortcuts(self))
+        self.top_batch = pyglet.graphics.Batch()  # the welcome screen, over everything
+        self.welcome = Welcome(
+            [
+                (
+                    "Watch a trained driver",
+                    "see the best drive a\ntrained car managed",
+                    self.watch_best,
+                ),
+                ("Drive yourself", "take the wheel, with the\narrow keys and Space", self.drive),
+                (
+                    "Teach a new driver",
+                    "pick a goal and watch it\nlearn by trial and error",
+                    self.teach,
+                ),
+                ("Build a track", "draw your own, or pick\na random one", self.build_tracks),
+            ],
+            on_close=self._layout_ui,
+        )
+        self.welcome.visible = welcome
+        layers = [self.welcome, self.menu, self.draw_tool, CameraControls(self), Shortcuts(self)]
+        self.router = InputRouter(*layers)
         self._layout_ui(rebuild=True)
         pyglet.clock.schedule_interval(self.tick, env.agent_dt)
         pyglet.clock.schedule_interval(self.animate, 1 / 60)
@@ -199,6 +230,30 @@ class Viewer(pyglet.window.Window):
         self.tracks.append(TrackPool(1, seed=seed).tracks[0])
         self.show_track(len(self.tracks) - 1)
 
+    # --- the welcome screen's four choices ---
+
+    def watch_best(self) -> None:
+        """The Watch panel, and the best recorded drive if nothing is driving yet."""
+        self.menu.show("Watch")
+        if self.agent is not None or self.playback is not None:
+            return
+        found = [r for r in list_runs(runs_dir()) if (r.folder / "best.keras").exists()]
+        recorded = [r for r in found if r.recorded()]
+        if recorded:
+            self.watch_recording(recorded[0], recorded[0].recorded()[best_index(recorded[0])])
+        elif found:
+            self.watch_live(found[0])
+
+    def drive(self) -> None:
+        self.set_human(True)
+        self.menu.show("Drive")
+
+    def teach(self) -> None:
+        self.menu.show("Teach")
+
+    def build_tracks(self) -> None:
+        self.menu.show("Tracks")
+
     # --- library ---
 
     def watch_recording(self, run: RunInfo, transitions: int) -> None:
@@ -219,6 +274,58 @@ class Viewer(pyglet.window.Window):
         self._build_track()
         self.fit()
 
+    def watch_live(self, run: RunInfo) -> None:
+        """Let the run's best policy drive the cars here, with the car and physics it learned
+        with. Loading it takes a while (TensorFlow), so a thread does it and `tick` swaps it in."""
+        if self.training is not None:
+            self.library_status = "stop training to watch a driver"
+            return
+        if self.loading:
+            return
+        if not (run.folder / "best.keras").exists():
+            self.library_status = f"{run.name} has no saved driver yet"
+            return
+        self.loading, self.library_status = run.name, f"loading {run.name}..."
+        cars, track = self.env.n, self.tracks[self.track_index]
+
+        def load() -> None:
+            try:
+                from sdc.agents.policy import load_player
+                from sdc.training.trainer import TrainSettings
+
+                settings = TrainSettings.load(run.folder / "settings.json")
+                env = BatchedEnv(Car.builtin(settings.car), track, settings.env.replace(cars=cars))
+                path = run.folder / "best.keras"
+                agent = load_player(path, env.obs_size, env.context_size, settings.sac)
+                self.loaded = (run.name, env, agent)
+            except Exception as e:  # a broken run folder shouldn't take the window down
+                self.loaded = (run.name, None, f"can't load {run.name}: {e}"[:70])
+
+        threading.Thread(target=load, daemon=True).start()
+
+    def _take_loaded(self) -> None:
+        assert self.loaded is not None
+        name, env, agent = self.loaded
+        self.loaded, self.loading = None, ""
+        if env is None or self.training is not None:
+            self.library_status = agent if env is None else "stop training to watch a driver"
+            return
+        self.stop_playback()
+        self.set_recording(False)
+        self.human = False
+        self.env, self.agent, self.driver_name = env, agent, name
+        self.library_status = ""
+        for sprite in self.cars:
+            sprite.delete()
+        self.cars = []
+        self.texture, self.box = car_texture(env.car)
+        bx, by, bw, bh = self.box
+        self.texture.anchor_x, self.texture.anchor_y = int(bx + bw / 2), int(by + bh / 2)
+        self.obs = env.reset(track=self.tracks[self.track_index])
+        self.scene = Scene.from_env(env, np.zeros(env.n))
+        self._build_track()
+        self.fit()
+
     def stop_playback(self) -> None:
         if self.playback is None:
             return
@@ -235,7 +342,6 @@ class Viewer(pyglet.window.Window):
             self.draw_status = "stop training to draw"
             return
         self.stop_playback()
-        self.menu.close()
         self.camera.following = False
         self.draw_tool.start(stroke)
         self.draw_status = ""
@@ -348,11 +454,16 @@ class Viewer(pyglet.window.Window):
             if self.train_tracks_mode:
                 names = [p.name.removesuffix(".track.json") for p in saved_track_files()]
                 if not names:
-                    self.train_status = "no saved tracks yet: draw one in the Track panel"
+                    self.train_status = "no saved tracks yet: draw one in Tracks"
                     return
                 overrides["track_files"] = tuple(names)
                 if self.train_tracks_mode == 2:
                     overrides["train_tracks"] = 0
+            # the goal picked in Teach: the weights the window's cars drive with now
+            weights = RewardWeights(
+                **dict(zip(rewards.TERMS, map(float, self.env.weights), strict=True))
+            )
+            overrides["env"] = {"rewards": weights} | ({"drift": True} if weights.drift else {})
             self.set_recording(False)
             self.stop_playback()
             self.human = False
@@ -361,7 +472,7 @@ class Viewer(pyglet.window.Window):
             self.training.pause(self.paused)
             self.stats = {"run": folder.name, "status": "starting"}
             self.train_status = ""
-            self.hud.build(self.ui_batch, None)
+            self.train_card.build(self.ui_batch, None)
         elif not self.training.stop_asked:
             self.training.stop()
             self.stats["status"] = "saving"
@@ -371,7 +482,7 @@ class Viewer(pyglet.window.Window):
 
     def _end_training(self) -> None:
         self.training = None
-        self.hud.delete()
+        self.train_card.delete()
         self.scene = Scene.from_env(self.env, np.zeros(self.env.n))
         self.focus = min(self.focus, self.scene.n - 1)
         self._build_track()
@@ -390,21 +501,26 @@ class Viewer(pyglet.window.Window):
         self._layout_ui(rebuild=True)
 
     def _layout_ui(self, rebuild: bool = False) -> None:
-        ui = self.ui_scale
+        ui, margin = self.ui_scale, PAD * self.ui_scale
+        # cards along the top: the bottom belongs to the menu and its panels
+        for card, right in ((self.hud, False), (self.draw_card, False), (self.train_card, True)):
+            w, h = card.measure(ui)
+            x = self.width - w - margin if right else margin
+            card.place(x, self.height - h - margin, w, h, ui)
+        self.menu.keep_clear = self.hud.rect
+        self.menu.pixel_ratio = (self.get_framebuffer_size()[0] or self.width) / self.width
         self.menu.layout(self.width, self.height, ui)
-        w, h = self.hud.measure(ui)
-        self.hud.place(self.width - w - PAD * ui, self.height - h - PAD * ui, w, h, ui)
+        if self.welcome.visible:
+            self.welcome.layout(self.width, self.height, ui)
         if rebuild:
-            self.menu.bar.delete()
-            self.menu.hint.delete()
-            if self.menu.panel is not None:
-                self.menu.panel.delete()
+            self.menu.delete()
             self.menu.build(self.ui_batch, None)
+            for card in (self.hud, self.draw_card, self.train_card):
+                card.delete()
             if self.training is not None:
-                self.hud.build(self.ui_batch, None)
-        self.label.font_size = 10 * ui
-        # top left: the bottom belongs to the menu and its panels
-        self.label.position = (12 * ui, self.height - 16 * ui, 0)
+                self.train_card.build(self.ui_batch, None)
+            if self.welcome.visible:
+                self.welcome.build(self.top_batch, None)
 
     # --- camera ---
 
@@ -537,6 +653,8 @@ class Viewer(pyglet.window.Window):
     # --- loop ---
 
     def tick(self, dt: float) -> None:
+        if self.loaded is not None:
+            self._take_loaded()
         if self.training is not None:
             self._poll_training()
             return
@@ -569,6 +687,7 @@ class Viewer(pyglet.window.Window):
             actions[0] = self.steering.controls(pressed, env.agent_dt)
         context = env.context
         out = env.step(actions)
+        self.sim_time += env.agent_dt
         if self.recorder is not None and self.human:
             self.recorder.record(self.obs, context, actions[0], out)
         self.obs = out.obs
@@ -615,23 +734,78 @@ class Viewer(pyglet.window.Window):
                 self.train_status = f"{self.stats['run']}: training process quit (exit {code})"
             self._end_training()
 
-    def hud_text(self) -> str:
+    def training_lines(self) -> list[tuple[str, str]]:
         s = self.stats
 
         def num(key: str, fmt: str = "{:.2f}") -> str:
             value = s.get(key)
             return "-" if value in (None, "") else fmt.format(value)
 
-        return "\n".join(
-            [
-                f"{s.get('run', '')}  {s.get('status', '')}",
-                f"Steps   {num('transitions', '{:,}')} / {num('goal', '{:,}')}",
-                f"Ep      {num('episodes', '{:,}')}   explore {num('epsilon')}",
-                f"Score   {num('score')}",
-                f"Laps    {num('laps')}",
-                f"Eval    {num('eval')}   best {num('best')}",
-            ]
+        done = s.get("transitions", 0) / s["goal"] if s.get("goal") else None
+        return [
+            ("Done", "-" if done is None else f"{done:.0%}"),
+            ("Practice drives", num("episodes", "{:,}")),
+            ("Laps per drive", num("laps", "{:.1f}")),
+            ("Best test drive", "-" if s.get("best") is None else f"{s['best']:.1f} laps"),
+            ("Trying new things", num("epsilon", "{:.0%}")),
+        ]
+
+    def hud_info(self) -> HudInfo:
+        """What the HUD card shows about the watched car."""
+        sc, i = self.scene, min(self.focus, self.scene.n - 1)
+        dt, pb = self.env.agent_dt, self.playback
+        of = f"car {i + 1} of {sc.n}"
+        note, track = "", f"track {self.track_index + 1} of {len(self.tracks)}"
+        key: Hashable
+        if pb is not None:
+            now, key = pb.t * dt, ("replay", pb.run.name, pb.transitions, pb.track)
+            role, detail = "Replay", f"{pb.run.name}, {of}"
+            track = f"a test drive, track {pb.track + 1} of {len(pb.episodes)}"
+        elif self.training is not None:
+            now, key = 0.0, None
+            role, detail = "Learning", of
+            track = "practising on random tracks"
+        else:
+            now, key = self.sim_time, ("local", id(self.env), sc.track.spec.id)
+            if self.human and i == 0:
+                role, detail = "You", "car 1, arrows and Space"
+            elif self.agent is not None:
+                role = "AI driver"
+                detail = f"{self.driver_name}, {of}" if self.driver_name else of
+            else:
+                role, detail = "No driver yet", of
+        self.lap_timer.update(sc.laps, now, key)
+        timed = key is not None
+        return HudInfo(
+            role,
+            detail,
+            abs(float(sc.vx[i])),
+            max(float(sc.laps[i]), 0.0),
+            self.lap_timer.current(i, now) if timed else None,
+            self.lap_timer.best_lap(i) if timed else None,
+            track,
+            note,
+            self.paused,
         )
+
+    def _show_cards(self) -> None:
+        """Each card built only while it has something to show."""
+        drawing = self.draw_tool.active
+        for card, wanted in ((self.hud, not drawing), (self.draw_card, drawing)):
+            if wanted and not card.built:
+                card.build(self.ui_batch, None)
+            elif card.built and not wanted:
+                card.delete()
+        if drawing:
+            status = self.draw_tool.status() or "hold the left button and draw"
+            keys = "Enter save   L close loop   Ctrl+Z undo   Esc drop"
+            self.draw_card.show("Drawing a track", "", [(status, ""), (keys, "")])
+        else:
+            self.hud.show(self.hud_info())
+        if self.training is not None:
+            phases = {"starting": "getting ready", "training": "learning", "saving": "saving"}
+            plain = phases.get(self.stats.get("status", ""), "")
+            self.train_card.show("Teaching", plain, self.training_lines())
 
     def on_draw(self) -> None:
         self.clear()
@@ -648,10 +822,7 @@ class Viewer(pyglet.window.Window):
         if self.draw_tool.active:
             self.draw_tool.draw()
             self.view = Mat4()
-            self.label.text = "drawing   " + self.draw_tool.status()
-            self.label.draw()
-            self.menu.update()
-            self.ui_batch.draw()
+            self._draw_ui()
             return
         self.static.draw()
         self._draw_obstacles()
@@ -660,23 +831,14 @@ class Viewer(pyglet.window.Window):
         self._match_shapes()
         self._place_cars()
         self.dynamic.draw()
-        sc, i = self.scene, self.focus
-        if self.playback is not None:
-            who = self.playback.caption(i)
-        elif self.training is not None:
-            who = f"training car {i + 1}/{sc.n}"
-        else:
-            who = "you" if self.human and i == 0 else f"car {i + 1}/{sc.n}"
-        self.label.text = (
-            f"{who}   {sc.vx[i]:.1f} m/s   laps {sc.laps[i]:.2f}   track {sc.track.spec.id}   "
-            + ("" if self.training or self.playback else self.last_end)
-            + ("   [paused]" if self.paused else "")
-        )
-        self.label.draw()
-        if self.training is not None:
-            self.hud_label.text = self.hud_text()
+        self._draw_ui()
+
+    def _draw_ui(self) -> None:
+        self._show_cards()
         self.menu.update()
         self.ui_batch.draw()
+        if self.welcome.visible:
+            self.top_batch.draw()
 
     def _place_cars(self) -> None:
         sc, i = self.scene, self.focus
@@ -720,7 +882,9 @@ class Viewer(pyglet.window.Window):
         self._update_cursor()
 
     def _update_cursor(self) -> None:
-        over_control = self.menu.hovered is not None
+        over_control = self.menu.hovered is not None or (
+            self.welcome.visible and self.welcome.over is not None
+        )
         if over_control != self.hand_cursor:
             self.hand_cursor = over_control
             cursor = self.CURSOR_HAND if over_control else self.CURSOR_DEFAULT
@@ -825,13 +989,15 @@ def watch(
     train_settings: TrainSettings | None = None,
     run_settings: TrainSettings | None = None,
     replay: tuple[RunInfo, int] | None = None,
+    welcome: bool | None = None,
     theme: str = DEFAULT,
 ) -> None:
     """Open the viewer. With `screenshot`, record for `after` seconds and close: a .gif gets
     the whole clip at 10 frames per second, any other file just the last frame.
 
     `run_settings` (the policy's run) gives the car, physics and reward weights it learned
-    with; `replay` opens on that run's evaluation drive at the given transitions."""
+    with; `replay` opens on that run's evaluation drive at the given transitions. The welcome
+    screen shows when there's nothing to watch or drive yet, unless `welcome` says otherwise."""
     env_settings = EnvSettings(cars=cars)
     car = Car.builtin()
     if run_settings is not None:
@@ -846,7 +1012,10 @@ def watch(
 
         sac = run_settings.sac if run_settings is not None else None
         agent = load_player(policy, env.obs_size, env.context_size, sac)
-    viewer = Viewer(env, agent, tracks, human, train_settings, theme)
+    if welcome is None:
+        welcome = agent is None and replay is None and not human
+    viewer = Viewer(env, agent, tracks, human, train_settings, welcome=welcome, theme=theme)
+    viewer.driver_name = policy.parent.name if policy is not None else ""
     if replay is not None:
         viewer.watch_recording(*replay)
     viewer.follow(follow)
