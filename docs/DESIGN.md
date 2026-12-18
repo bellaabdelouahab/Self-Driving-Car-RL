@@ -487,7 +487,7 @@ The command the app shows, pinned to an exact commit:
 `worker.py` uses only the standard library until it has installed everything else:
 
 1. Checks its own SHA-256 against `--sha256`, so a modified file refuses to run.
-2. Checks the Python version. The package supports 3.10–3.12, because cloud platforms differ, even though local development uses 3.11.
+2. Checks the Python version. The package supports 3.10–3.13, because cloud platforms differ (Kaggle runs 3.13).
 3. Installs the package at the exact commit: `pip install "sdc[train] @ git+https://github.com/<owner>/<repo>@<commit-sha>"`.
    - The `[train]` extra does **not** pin TensorFlow. The worker uses the platform's preinstalled, GPU-matched TensorFlow if it is 2.16 or newer, and only installs one if it is missing or too old.
    - Re-running it is safe.
@@ -566,7 +566,7 @@ The data folder defaults to the platform's user data folder (via `platformdirs`)
 
 ### 11.2 Viewing
 
-**Library** panel (6): step through the runs with recorded drives; each shows its algorithm, drift mode, progress and reward weights. **Best** replays the best evaluation; **Earlier** and **Later** step through training. N switches between the evaluation tracks, Tab between cars.
+**Watch** panel (1): step through the runs; each shows its best score, practice so far, algorithm and drift mode. **Watch it drive** loads the run's best policy and lets it drive the cars live (on a thread: TensorFlow takes a while to load). **Replay its best test** replays the best recorded evaluation; **Earlier test** and **Later test** step through training. N switches between the evaluation tracks, Tab between cars.
 
 From the command line: `sdc runs` lists runs, `sdc replay <run> [--at N]` opens a replay, and `sdc import <folder or .zip>` copies a run trained elsewhere (Kaggle, another PC) into the library. An import is checked before it shows up, and paths that would leave the run folder are skipped. `sdc view <run>` drives with the run's own car, physics and reward weights.
 
@@ -594,29 +594,31 @@ Later: overlay several episodes as ghost cars, and play a live stream from a clo
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│                                              ┌─────────────┐ │
-│              track and car view              │ Ep 412      │ │
-│              (zoom, pan, follow car)         │ Score 38.2  │ │
-│                                              │ Best 51.0   │ │
-│                                              │ Eval 47.3   │ │
-│    ┌──── Train ─────────────────────────┐    └─────────────┘ │
-│    │ ▶ Start   ⏸ Pause   Speed 1× 4× max │                    │
-│    │ Run on: ● Local  ○ Cloud            │                    │
-│    │ ☑ Show sensors   ☐ Follow camera    │                    │
-│    └─────────────────────────────────────┘                    │
+│ ┌─────────────┐                              ┌─────────────┐ │
+│ │ AI DRIVER   │      track and car view      │ Teaching    │ │
+│ │ 6.4 m/s     │      (zoom, pan, follow)     │ Done   12%  │ │
+│ │ LAP 2  0:02 │                              │ Best   1.4  │ │
+│ └─────────────┘                              └─────────────┘ │
+│    ┌──── Teach a new driver ────────────┐                     │
+│    │ [Race] [Smooth] [Drift]            │                     │
+│    │ [      Start teaching       ]      │                     │
+│    │ More options               show    │                     │
+│    └────────────────────────────────────┘                     │
 ├──────────────────────────────────────────────────────────────┤
-│  Track ▴ │  Car ▴ │  Train ▴ │  Rewards ▴ │  Library ▴ │  Drive ▴ │
+│  ▶ Watch   ◎ Drive   ▮ Teach   ⚑ Tracks                ?   ⚙  │
 └──────────────────────────────────────────────────────────────┘
 ```
 
-| Menu | Contents |
-|---|---|
-| **Track** | Draw new, width, load, save, clear, continue from end, generate random, undo/redo |
-| **Car** | Pick profile, swap image, size, footprint preview and threshold, drift on/off, physics settings |
-| **Train** | Start/pause, local or cloud, speed, agent, number of cars, settings |
-| **Rewards** | One slider per weight, the drift band and cap, a live breakdown of the current reward terms |
-| **Library** | Runs, episodes, import run, watch best, watch stream, progress view |
-| **Drive** | Drive with the keyboard (arrows, Space = handbrake), record as demonstration |
+The bar has four big buttons with drawn icons, named for what you want to do, plus a help button (the keyboard shortcuts) and a settings gear on the right. No jargon by default: each panel has one obvious main button and two or three simple choices, and everything else folds away under **More options**. Keys 1-4 open the modes and H the help, but the bar doesn't show them. Opened with nothing to watch (`sdc view` without a run), the window starts on a welcome screen with the four modes as big choices; Esc or a click outside dismisses it. The top-left HUD shows who drives the watched car, its speed (m/s and km/h), its lap, the time into this lap and its best lap (training shows how far round instead), and a paused badge. A panel taller than the window scrolls.
+
+| Panel | Shown | Under More options |
+|---|---|---|
+| **Watch** | The driver in plain words (laps a minute on new tracks, hours of practice), **Watch it drive** (loads its policy on a thread), speed, camera: whole track / follow / behind the car | Replay its best test, earlier / later test, stop replay, next car, next track, pause |
+| **Drive** | **Start driving** / **Stop driving**, the keys in one line, camera | Steering sensitivity, turn speed, slippery tyres (drift physics), record my drive |
+| **Teach** | Goal: Race, Smooth or Drift with a line about it, **Start teaching**; while it runs, how long and the best test so far | Tracks to practise on, pause, speed, the reward weight sliders and a live breakdown |
+| **Tracks** | Next track, new random track, **Draw my own**, the look (Circuit, Street, Rally, Night); while drawing: undo, redo, close the loop, cancel, **Save track**, road width | Carry on drawing the track on show |
+| **Settings** (gear) | Cars on the track, track look, show what the car senses, text size | |
+| **Help** (?) | The keyboard shortcuts | |
 
 **Speed** (local training):
 - **1×** throttles training to real time so it can be watched as it learns.
@@ -662,7 +664,7 @@ Training runs in a separate process. The window receives stats and episodes thro
 - **v1 legacy:** the old code, with its safety fixes, lives on the `legacy-main` branch and the `v1-legacy` tag, and was removed from `main`. The old `.h5` models belong to v1 and are not compatible with v2.
 - **Git holds code, settings, sample tracks, car images and fonts only.** Runs, models and episode libraries live in the data folder and on the server, and are git-ignored.
 - `pyproject.toml` with optional extras `[train]` (no TensorFlow pin, for the cloud) and `[app]`, plus a `dev` dependency group. Source in `src/sdc/`. uv manages the environment, and its universal `uv.lock` pins exact versions on every platform.
-- Python: 3.11 for local development; the package supports 3.10–3.12.
+- Python: 3.12 for local development; the package supports 3.10–3.13.
 - Dependencies: Keras 3, TensorFlow ≥ 2.16, numpy, numba, scipy (distance transform), Pillow, scikit-image (contours), Gymnasium, pyglet 2.1, websockets, platformdirs. Development only: pytest, ruff, Stable-Baselines3.
 - ruff (lint + format), pytest, type hints, and `logging` instead of `print`.
 - GitHub Actions runs lint and tests on every PR.
@@ -732,6 +734,7 @@ Each phase is one or more PRs and leaves `main` working. Learning comes before t
 | 8 | **Cloud**: throughput benchmark; offline worker + import (step A); then live via quick tunnel; then relay once the server is known | A Kaggle run imports cleanly; a live run streams and survives a reconnect |
 | 9 | **Generalist**: context sampling, reward relabelling, staged curriculum | One SAC model drives several car profiles, drift on and off, and changes style with the reward weights |
 | 10 | **Hardening for the real world**: `hardware` observation profile, domain randomisation over noise, latency and physics | Good evaluation with the hardware profile under randomisation |
+| 12 | **Showcase**: a built-in trained driver, a beginner-friendly menu, track themes and realistic props, a README and demo GIF | Someone new runs `sdc demo` and understands the app without help |
 | 11 | **Robotics bridge** (later) | Policy runs in a ROS 2 node in simulation |
 
 DDQN stays as the first agent: it is simpler to get right, it proves the pipeline, and it continues the project's original idea. SAC becomes the main agent from Phase 6.
