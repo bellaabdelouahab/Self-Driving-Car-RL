@@ -188,3 +188,23 @@ def test_draws_and_redraws_on_reset(car, straight):
     env._reset_cars(np.arange(400) < 200)
     assert (env.disturb_at[:200] != before[:200]).any()
     assert np.array_equal(env.disturb_at[200:], before[200:])
+
+
+def run_for(env, steps, throttle=1.0, steer=0.0):
+    for _ in range(steps):
+        env.step(np.array([[steer, throttle, 0.0]]))
+    return env.state
+
+
+def test_tuning_the_car_while_it_drives(car, straight):
+    from sdc.sim.env import Tuning
+
+    plain = run_for(make(car, straight), 40)
+    weak = make(car, straight)
+    weak.tune(Tuning(power=0.5))
+    assert run_for(weak, 40).vx[0] < plain.vx[0]  # less motor, less speed
+    pulled = make(car, straight)
+    pulled.tune(Tuning(pull=0.3))
+    assert run_for(pulled, 40).y[0] > 0.05  # drifts to the left with the wheel held straight
+    weak.reset()
+    assert weak.tuning == Tuning(power=0.5)  # it stays through a restart

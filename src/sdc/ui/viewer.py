@@ -2,8 +2,8 @@
 
 Mouse: wheel zooms at the cursor, drag pans. Keys: F fit the track, C follow the focused car,
 V chase view, Tab next car, N next track, D draw a track, P pause, 1-5 the menu's modes (Watch,
-Drive, Teach, Tracks, View), Esc close the panel or quit. In drive mode you drive car 1 with the
-arrows and Space (handbrake); a policy, if given, drives the others. Teach > Start training runs
+Drive, Train, Tracks, Car), Esc close the panel or quit. In drive mode you drive car 1 with the
+arrows and Space (handbrake); a policy, if given, drives the others. Train > Start training runs
 a trainer in its own process and shows its cars instead. Drawn tracks are saved to the tracks
 folder and join the ones you can cycle through. Opened with nothing to show, it starts on a
 welcome screen with the four things you can do.
@@ -28,7 +28,7 @@ from sdc.paths import ensure_dir, runs_dir, tracks_dir
 from sdc.settings import SettingsError
 from sdc.sim import rewards
 from sdc.sim.car import Car
-from sdc.sim.env import BatchedEnv, End, EnvSettings
+from sdc.sim.env import BatchedEnv, End, EnvSettings, Tuning
 from sdc.sim.rewards import RewardWeights
 from sdc.sim.track import Track, TrackSpec
 from sdc.sim.track_gen import TrackPool
@@ -147,6 +147,7 @@ class Viewer(pyglet.window.Window):
         self.demo_status = ""
         self.draw_status = ""  # how the last drawing ended
         self.train_tracks_mode = 0  # see set_train_tracks
+        self.tuning = Tuning()  # the Car panel's changes, kept when the env is rebuilt
         self.stats: dict[str, Any] = {}
         self.obs = env.reset(track=tracks[0])
         self.scene = Scene.from_env(env, np.zeros(env.n))
@@ -178,24 +179,16 @@ class Viewer(pyglet.window.Window):
         self.draw_tool = DrawTool(self)
         self.menu = BottomMenu(tabs(self))
         self.hud = HudCard()
-        self.train_card = StatsCard("Teaching", 5)
+        self.train_card = StatsCard("Training", 5)
         self.draw_card = StatsCard("Drawing a track", 2, width=360)
         self.ui_batch = pyglet.graphics.Batch()
         self.top_batch = pyglet.graphics.Batch()  # the welcome screen, over everything
         self.welcome = Welcome(
             [
-                (
-                    "Watch a trained driver",
-                    "see the best drive a\ntrained car managed",
-                    self.watch_best,
-                ),
-                ("Drive yourself", "take the wheel, with the\narrow keys and Space", self.drive),
-                (
-                    "Teach a new driver",
-                    "pick a goal and watch it\nlearn by trial and error",
-                    self.teach,
-                ),
-                ("Build a track", "draw your own, or pick\na random one", self.build_tracks),
+                ("Watch the AI drive", "a car that taught\nitself to race", self.watch_best),
+                ("Drive yourself", "arrow keys and Space", self.drive),
+                ("Train a new driver", "pick a goal, watch\nit learn", self.train),
+                ("Build a track", "draw one, or get\na random one", self.build_tracks),
             ],
             on_close=self._layout_ui,
         )
@@ -254,8 +247,8 @@ class Viewer(pyglet.window.Window):
         self.set_human(True)
         self.menu.show("Drive")
 
-    def teach(self) -> None:
-        self.menu.show("Teach")
+    def train(self) -> None:
+        self.menu.show("Train")
 
     def build_tracks(self) -> None:
         self.menu.show("Tracks")
@@ -462,6 +455,10 @@ class Viewer(pyglet.window.Window):
                 self.demo_status = "nothing recorded"
             self.recorder = None
 
+    def set_tuning(self, tuning: Tuning) -> None:
+        self.tuning = tuning
+        self.env.tune(tuning)
+
     def set_train_tracks(self, mode: int) -> None:
         """0: generated tracks, 1: those plus your saved ones, 2: only your saved ones."""
         self.train_tracks_mode = mode
@@ -477,7 +474,7 @@ class Viewer(pyglet.window.Window):
                 overrides["track_files"] = tuple(names)
                 if self.train_tracks_mode == 2:
                     overrides["train_tracks"] = 0
-            # the goal picked in Teach: the weights the window's cars drive with now
+            # the goal picked in Train: the weights the window's cars drive with now
             weights = RewardWeights(
                 **dict(zip(rewards.TERMS, map(float, self.env.weights), strict=True))
             )
@@ -703,6 +700,8 @@ class Viewer(pyglet.window.Window):
 
     def step(self) -> None:
         env = self.env
+        if env.tuning != self.tuning:  # a new env: a driver loaded, or the number of cars changed
+            env.tune(self.tuning)
         if self.agent is None:
             actions = np.zeros((env.n, 3))
         else:
@@ -833,7 +832,7 @@ class Viewer(pyglet.window.Window):
         if self.training is not None:
             phases = {"starting": "getting ready", "training": "learning", "saving": "saving"}
             plain = phases.get(self.stats.get("status", ""), "")
-            self.train_card.show("Teaching", plain, self.training_lines())
+            self.train_card.show("Training", plain, self.training_lines())
 
     def on_draw(self) -> None:
         self.clear()
