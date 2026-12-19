@@ -228,6 +228,8 @@ def watch_tab(v: Viewer) -> Tab:
             status.text = "replaying one of its test drives"
         elif v.agent is not None and v.driver_name == (r.name if r else None):
             status.text = "it's driving now"
+            if v.env.n > 1:
+                status.text = "faded cars are copies of it: click to watch"
         else:
             status.text = ""
 
@@ -492,6 +494,7 @@ def settings_tab(v: Viewer) -> Tab:
     body = Column(
         Label("Cars on the track", DIM),
         cars,
+        Label("extra cars are faded copies of the same\ndriver; they can't hit each other", DIM),
         Label("Track look", DIM),
         look,
         sensors,
