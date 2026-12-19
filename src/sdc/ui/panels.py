@@ -1,7 +1,9 @@
-"""The viewer's menu panels. Each one reads and changes the viewer it's given."""
+"""The viewer's menu panels, one per mode. Each reads and changes the viewer it's given."""
 
 from __future__ import annotations
 
+import json
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -14,25 +16,39 @@ from sdc.sim.rewards import RewardWeights
 from sdc.training.library import RunInfo, list_runs
 from sdc.ui.editor import WIDTH_RANGE
 from sdc.ui.menu import Tab
+from sdc.ui.themes import THEMES
 from sdc.ui.widgets import (
     DIM,
+    FAINT,
+    GAP,
+    SMALL,
+    TEXT,
+    TITLE,
     WARN,
+    BigButton,
     Button,
+    Choice,
+    Collapsible,
     Column,
     Cycle,
     Heading,
     Label,
     Row,
     Slider,
+    Spacer,
+    Switch,
     Toggle,
+    Widget,
 )
 
 if TYPE_CHECKING:
     from sdc.ui.viewer import Viewer
 
 CAR_COUNTS = (1, 2, 4, 8, 16)
-TRACK_CHOICES = ["generated tracks", "generated + my tracks", "only my tracks"]
+TRACK_CHOICES = ["new random tracks", "random + my tracks", "only my tracks"]
+CAMERAS = ["Whole track", "Follow", "Behind the car"]
 SPEEDS = (1, 4, 0)  # 0 = as fast as it goes
+SPEED_NAMES = ["1x", "4x", "max"]
 UI_SCALES = (0.75, 1.0, 1.25, 1.5, 2.0)
 # slider ranges per weight: (max, display format)
 WEIGHT_RANGES = {
@@ -41,7 +57,28 @@ WEIGHT_RANGES = {
     "time": (0.2, "{:.3f}"),
     "crash": (20.0, "{:.1f}"),
     "drift": (2.0, "{:.2f}"),
+    "jerk": (2.0, "{:.2f}"),
+    "g_force": (5.0, "{:.2f}"),
 }
+# Goals for a new driver. Race is what experiments/jax/race_gpu.json trains with; Smooth
+# pays more for gentle controls and low g-forces; Drift pays for sliding the rear.
+GOALS: dict[str, tuple[RewardWeights, str]] = {
+    "Race": (
+        RewardWeights(speed=0.5, jerk=0.3, g_force=2.0),
+        "fast laps, with a little care for the passengers",
+    ),
+    "Smooth": (
+        RewardWeights(speed=0.2, jerk=1.0, g_force=4.0),
+        "gentle steering and braking: a comfortable ride",
+    ),
+    "Drift": (
+        RewardWeights(speed=0.3, drift=1.0),
+        "slides sideways through the corners",
+    ),
+}
+
+
+DEFAULT = RewardWeights()
 
 
 def sync(toggle: Toggle, value: bool) -> None:
@@ -51,164 +88,186 @@ def sync(toggle: Toggle, value: bool) -> None:
         toggle.refresh()
 
 
-def track_tab(v: Viewer) -> Tab:
-    evaluation = len(v.tracks)
-    shown = Label(" " * 44, DIM)
-    status = Label(" " * 44, DIM)
-    tool = v.draw_tool
-
-    def stroke_do(action: str) -> Callable[[], None]:
-        def run() -> None:
-            if tool.stroke is not None:
-                getattr(tool.stroke, action)()
-
-        return run
-
-    width = Slider("Width  Shift+wheel", *WIDTH_RANGE, tool.width, tool.set_width, "{:.1f} m", 0.1)
-
-    def update() -> None:
-        track = v.scene.track
-        kind = "loop" if track.closed else "open"
-        where = f"{v.track_index + 1} of {len(v.tracks)}"
-        shown.text = f"{track.spec.id}: {kind}, {track.length:.0f} m   ({where})"
-        if width.value != tool.width:  # Shift+wheel changes it too
-            width.value = tool.width
-            width.refresh()
-        status.text = tool.status() or v.draw_status or "hold the left button and draw"
-
-    body = Column(
-        Heading("Tracks"),
-        Row(Button("Next track  N", v.next_track), Button("Fit view  F", v.fit)),
-        Button("Generate a random track", v.generate_track),
-        shown,
-        Label(f"the first {min(evaluation, 4)} are evaluation tracks, never trained on", DIM),
-        Heading("Draw"),
-        Row(
-            Button("Draw new  D", v.start_drawing), Button("Continue this one", v.continue_drawing)
-        ),
-        Row(
-            Button("Undo", stroke_do("undo")),
-            Button("Redo", stroke_do("redo")),
-            Button("Close loop  L", stroke_do("close")),
-            Button("Finish  Enter", v.finish_drawing),
-        ),
-        width,
-        status,
-    )
-    return Tab("Track", body, update)
+def note(width: int = 44) -> Label:
+    """A dim line whose text changes every frame; the blanks reserve its width for layout."""
+    return Label(" " * width, DIM)
 
 
-def car_tab(v: Viewer) -> Tab:
-    p, car = v.env.params, v.env.car
-    info = Label(
-        f"{car.profile.id}\n"
-        f"{p.length:.2f} x {p.width:.2f} m, {p.mass:.1f} kg\n"
-        f"top speed {p.max_speed:.1f} m/s",
-    )
-    focus = Label(" " * 24, DIM)
-
-    def update() -> None:
-        focus.text = f"watching car {v.focus + 1} of {v.scene.n}"
-
-    def set_cars(i: int) -> None:
-        v.set_cars(CAR_COUNTS[i])
-
-    shown = v.env.n if v.env.n in CAR_COUNTS else CAR_COUNTS[-1]
-    body = Column(
-        Heading("Profile"),
-        info,
-        Heading("Physics"),
-        Toggle("Drift", v.env.settings.drift, v.set_drift),
-        Label("tyres slide, Space locks the rear", DIM),
-        Heading("On the track"),
-        Cycle("Cars", [str(n) for n in CAR_COUNTS], CAR_COUNTS.index(shown), set_cars),
-        Label("each car starts somewhere else on the track", DIM),
-        Heading("Camera"),
-        Row(Button("Next car  Tab", v.next_car), focus),
-    )
-    return Tab("Car", body, update)
+def best_index(r: RunInfo) -> int:
+    """Index of the run's best evaluation that has a recording."""
+    recorded = r.recorded()
+    scores = {int(row["transitions"]): row["laps"] for row in r.evals}
+    return max(range(len(recorded)), key=lambda k: scores.get(recorded[k], -1.0))
 
 
-def train_tab(v: Viewer) -> Tab:
-    def set_speed(i: int) -> None:
-        v.set_speed(SPEEDS[i])
+KEYS = [
+    ("Arrows", "steer and drive"),
+    ("Space", "handbrake"),
+    ("P", "pause"),
+    ("F", "show the whole track"),
+    ("C", "follow the car"),
+    ("V", "view from behind the car"),
+    ("Tab", "next car"),
+    ("N", "next track"),
+    ("D", "draw a track"),
+    ("1 - 4", "Watch, Drive, Teach, Tracks"),
+    ("H", "this list"),
+    ("Esc", "close a panel, or quit"),
+]
 
-    def set_scale(i: int) -> None:
-        v.set_ui_scale(UI_SCALES[i])
 
-    start = Button("Start training", v.toggle_training)
-    start.active = True
-    where = Label("runs locally, in its own process" + " " * 12, DIM)
-    follow = Toggle("Follow camera  C", v.camera.following, v.follow)
-    paused = Toggle("Paused  P", v.paused, v.set_paused)
+def more(v: Viewer, body: Column) -> Collapsible:
+    """The folded "More options" row every panel ends with."""
+    return Collapsible("More options", body, lambda: v.menu.refresh_panel())
 
-    def update() -> None:
-        sync(follow, v.camera.following)
-        sync(paused, v.paused)
-        if v.training is None:
-            caption = "Start training"
-        elif v.training.stop_asked:
-            caption = "Saving...  click to stop now"
+
+def camera_index(v: Viewer) -> int:
+    return 2 if v.camera.chasing else 1 if v.camera.following else 0
+
+
+def camera_choice(v: Viewer) -> Choice:
+    def pick(i: int) -> None:
+        if i == 0:
+            v.chase(False)
+            v.follow(False)
+            v.fit()
+        elif i == 1:
+            v.follow(True)
         else:
-            caption = "Stop training"
-        if start.text != caption:
-            start.text = caption
-            start.refresh()
-        where.text = v.train_status or "runs locally, in its own process"
+            v.chase(True)
 
-    body = Column(
-        Heading("Training"),
-        start,
-        where,
-        Row(paused, Cycle("Speed", ["1x", "4x", "max"], SPEEDS.index(v.speed), set_speed)),
-        Cycle("Train on", TRACK_CHOICES, v.train_tracks_mode, v.set_train_tracks),
-        Heading("View"),
-        Row(Toggle("Sensors", v.show_sensors, v.set_sensors), follow),
-        Cycle(
-            "UI scale", [f"{s:.0%}" for s in UI_SCALES], UI_SCALES.index(v.ui_setting), set_scale
-        ),
-    )
-    return Tab("Train", body, update)
+    return Choice(CAMERAS, camera_index(v), pick)
 
 
-def rewards_tab(v: Viewer) -> Tab:
-    weights = {name: float(w) for name, w in zip(rewards.TERMS, v.env.weights, strict=True)}
-    note_text = "the policy sees these weights, so it drives differently"
-    note = Label(note_text, DIM)
-    names = Label("\n".join(rewards.TERMS), DIM)
-    values = Label("\n".join(" " * 8 for _ in rewards.TERMS), DIM)
-    step = Heading("Last step, focused car")
+def speed_row(v: Viewer) -> tuple[Row, Choice]:
+    speed = Choice(SPEED_NAMES, SPEEDS.index(v.speed), lambda i: v.set_speed(SPEEDS[i]))
+    return Row(Label("Speed", DIM), speed), speed
 
-    def setter(name: str) -> Callable[[float], None]:
-        def set_weight(value: float) -> None:
-            weights[name] = value
-            try:
-                v.env.set_rewards(RewardWeights(**weights))
-                note.text, note.color = note_text, DIM
-            except SettingsError as e:
-                note.text, note.color = str(e)[:70], WARN  # shown in place of the note
 
-        return set_weight
+def theme_choice(v: Viewer) -> Choice:
+    names = [name.capitalize() for name in THEMES]
+    return Choice(names, THEMES.index(v.theme.name), lambda i: v.set_theme(THEMES[i]))
 
-    sliders = [
-        Slider(name, 0.0, hi, weights[name], setter(name), fmt)
-        for name, (hi, fmt) in WEIGHT_RANGES.items()
-    ]
+
+def driver_facts(r: RunInfo) -> tuple[str, str]:
+    """Two plain lines about a trained driver: how good, and how much practice."""
+    try:
+        settings = json.loads((r.folder / "settings.json").read_text())
+    except (OSError, ValueError):
+        settings = {}
+    env = settings.get("env", {})
+    seconds = settings.get("eval_seconds") or env.get("episode_seconds") or 60.0
+    hours = r.transitions / env.get("agent_hz", 20) / 3600
+    practice = f"after {hours:,.0f} hours of practice" if hours >= 1 else "after a short practice"
+    best = r.best
+    if not best:
+        return "not tested yet", practice
+    return f"{best['laps'] * 60 / seconds:.1f} laps a minute on new tracks", practice
+
+
+def watch_tab(v: Viewer) -> Tab:
+    """Trained drivers on disk: watch one drive live, or replay what its tests drove."""
+    runs: list[RunInfo] = list_runs(runs_dir())
+    chosen = {"run": 0, "eval": -1}  # eval: index into the run's recorded test drives
+    name = Label(" " * 28, TEXT, bold=True, size=TITLE)
+    facts = Label("\n".join(" " * 44 for _ in range(2)), DIM)
+    status = note(width=44)
+    camera = camera_choice(v)
+    speed_line, speed = speed_row(v)
+    paused = Toggle("Paused", v.paused, v.set_paused)
+
+    def run() -> RunInfo | None:
+        return runs[chosen["run"]] if runs else None
+
+    def step_run(by: int) -> Callable[[], None]:
+        def go() -> None:
+            if runs:
+                chosen["run"] = (chosen["run"] + by) % len(runs)
+                chosen["eval"] = -1
+
+        return go
+
+    def show(index: int | None = None) -> None:
+        r = run()
+        if r is None:
+            return
+        recorded = r.recorded()
+        if not recorded:
+            v.library_status = "this driver has no recorded tests"
+            return
+        chosen["eval"] = (best_index(r) if index is None else index) % len(recorded)
+        v.watch_recording(r, recorded[chosen["eval"]])
+
+    def step_eval(by: int) -> Callable[[], None]:
+        def go() -> None:
+            r = run()
+            if r is not None and r.recorded():
+                show((chosen["eval"] if chosen["eval"] >= 0 else best_index(r)) + by)
+
+        return go
+
+    def live() -> None:
+        r = run()
+        if r is not None:
+            v.watch_live(r)
 
     def update() -> None:
-        w = v.env.weights
-        part = v.last_terms * w * rewards.SIGNS / np.abs(w).sum()
-        values.text = "\n".join(f"{value:+.4f}" for value in part)
+        camera.set(camera_index(v))
+        speed.set(SPEEDS.index(v.speed))
+        sync(paused, v.paused)
+        r = run()
+        if r is None:
+            name.text = "No trained drivers yet"
+            facts.text = "teach one in Teach, then\ncome back here to watch it"
+        else:
+            name.text = r.name
+            facts.text = "\n".join(driver_facts(r))
+        if v.library_status:
+            status.text = v.library_status
+        elif v.playback is not None:
+            status.text = "replaying one of its test drives"
+        elif v.agent is not None and v.driver_name == (r.name if r else None):
+            status.text = "it's driving now"
+        else:
+            status.text = ""
 
-    body = Column(Heading("Weights"), *sliders, note, step, Row(names, values))
-    return Tab("Rewards", body, update)
+    card: list[Widget] = [name]
+    if len(runs) > 1:
+        card = [Row(name, Button("<", step_run(-1)), Button(">", step_run(1)), stretch=False)]
+    body = Column(
+        *card,
+        facts,
+        Spacer(),
+        BigButton("Watch it drive", live),
+        status,
+        speed_line,
+        camera,
+        more(
+            v,
+            Column(
+                Row(Button("Replay its best test", show), Button("Stop replay", v.stop_playback)),
+                Row(Button("< Earlier test", step_eval(-1)), Button("Later test >", step_eval(1))),
+                Row(Button("Next car", v.next_car), Button("Next track", v.next_track)),
+                paused,
+            ),
+        ),
+    )
+    return Tab(
+        "Watch",
+        body,
+        update,
+        "Watch a trained driver",
+        "see how a car that learned drives",
+        icon="watch",
+    )
 
 
 def drive_tab(v: Viewer) -> Tab:
-    status = Label(" " * 40, DIM)
-    driving = Toggle("You drive car 1", v.human, v.set_human)
-    recording = Toggle("Record as demonstration", False, v.set_recording)
-    chase = Toggle("Chase camera  V", v.camera.chasing, v.chase)
+    status = note(width=40)
+    start = BigButton("Start driving", lambda: v.set_human(not v.human))
+    camera = camera_choice(v)
+    drift = Toggle("Slippery tyres (drifting)", v.env.settings.drift, v.set_drift)
+    recording = Toggle("Record my drive", False, v.set_recording)
     st = v.steering
 
     def set_sensitivity(value: float) -> None:
@@ -218,108 +277,247 @@ def drive_tab(v: Viewer) -> Tab:
         st.speed = value
 
     def update() -> None:
-        sync(driving, v.human)
-        sync(chase, v.camera.chasing)
+        start.set_text("Stop driving" if v.human else "Start driving")
+        camera.set(camera_index(v))
+        sync(drift, v.env.settings.drift)
         sync(recording, v.recorder is not None)
-        steps = len(v.recorder) if v.recorder is not None else 0
-        status.text = f"recording: {steps} steps" if v.recorder is not None else v.demo_status
+        if v.recorder is not None:
+            status.text = f"recording: {len(v.recorder)} steps"
+        else:
+            status.text = v.demo_status or "a recording can help teach a new driver"
 
     body = Column(
-        Row(driving, chase),
-        Heading("Steering"),
-        Slider("Sensitivity", 0.2, 1.0, st.sensitivity, set_sensitivity, "{:.0%}", 0.05),
-        Slider("Turn speed", 0.5, 6.0, st.speed, set_steer_speed, "{:.1f}/s", 0.5),
-        Heading("Demonstration"),
-        recording,
-        status,
-        Heading("Keys"),
-        Label("arrows  steer and drive\nSpace  handbrake", DIM),
+        start,
+        Label("Arrows to steer and drive, Space for the handbrake", DIM),
+        camera,
+        more(
+            v,
+            Column(
+                Slider("Steering", 0.2, 1.0, st.sensitivity, set_sensitivity, "{:.0%}", 0.05),
+                Slider("Turn speed", 0.5, 6.0, st.speed, set_steer_speed, "{:.1f}/s", 0.5),
+                drift,
+                recording,
+                status,
+            ),
+        ),
     )
-    return Tab("Drive", body, update)
+    return Tab("Drive", body, update, "Drive yourself", "take the wheel of car 1", icon="drive")
 
 
-def library_tab(v: Viewer) -> Tab:
-    """Runs on disk and what their evaluations drove: the best, or any point in training."""
-    runs: list[RunInfo] = []
-    chosen = {"run": 0, "eval": -1}  # eval: index into the run's recorded evaluations
-    about = Label("\n".join(" " * 60 for _ in range(3)))
-    watching = Label(" " * 60, DIM)
+def teach_tab(v: Viewer) -> Tab:
+    weights = {name: float(w) for name, w in zip(rewards.TERMS, v.env.weights, strict=True)}
+    goal_names = list(GOALS)
+    about = note(width=46)
+    weights_note_text = "these change how the reward is counted"
+    weights_note = Label(weights_note_text, FAINT, size=SMALL)
+    half = (len(rewards.TERMS) + 1) // 2
+    breakdown = [Label("\n".join(" " * 10 for _ in range(half)), DIM) for _ in range(4)]
+    start = BigButton("Start teaching", v.toggle_training)
+    progress = Label("\n".join(" " * 46 for _ in range(2)), DIM)
+    speed_line, speed = speed_row(v)
+    paused = Toggle("Paused", v.paused, v.set_paused)
+    began = {"at": 0.0}
 
-    def run() -> RunInfo | None:
-        return runs[chosen["run"]] if runs else None
+    def apply(new: dict[str, float]) -> bool:
+        try:
+            v.env.set_rewards(RewardWeights(**new))
+        except SettingsError as e:
+            weights_note.text, weights_note.color = str(e)[:70], WARN
+            return False
+        weights.update(new)
+        weights_note.text, weights_note.color = weights_note_text, FAINT
+        return True
 
-    def refresh() -> None:
-        current = run()
-        name = current.name if current else None
-        runs[:] = [r for r in list_runs(runs_dir()) if r.recorded()]
-        names = [r.name for r in runs]
-        chosen["run"] = names.index(name) if name in names else 0
+    def setter(name: str) -> Callable[[float], None]:
+        def set_weight(value: float) -> None:
+            apply({**weights, name: value})
 
-    def step_run(by: int) -> Callable[[], None]:
-        def go() -> None:
-            refresh()
-            if runs:
-                chosen["run"] = (chosen["run"] + by) % len(runs)
-                chosen["eval"] = -1
+        return set_weight
 
-        return go
+    sliders = {
+        name: Slider(name.replace("_", " "), 0.0, hi, weights[name], setter(name), fmt)
+        for name, (hi, fmt) in WEIGHT_RANGES.items()
+    }
 
-    def best(r: RunInfo) -> int:
-        """Index of the best evaluation that has a recording."""
-        recorded = r.recorded()
-        scores = {int(row["transitions"]): row["laps"] for row in r.evals}
-        return max(range(len(recorded)), key=lambda k: scores.get(recorded[k], -1.0))
+    def show_weights() -> None:
+        for k, slider in sliders.items():
+            if slider.value != weights[k]:
+                slider.value = weights[k]
+                slider.refresh()
 
-    def show(index: int | None = None) -> None:
-        r = run()
-        if r is None:
-            return
-        recorded = r.recorded()
-        chosen["eval"] = (best(r) if index is None else index) % len(recorded)
-        v.watch_recording(r, recorded[chosen["eval"]])
+    def matching_goal() -> int:
+        for i, (w, _) in enumerate(GOALS.values()):
+            if all(abs(weights[k] - getattr(w, k)) < 1e-9 for k in rewards.TERMS):
+                return i
+        return -1
 
-    def step_eval(by: int) -> Callable[[], None]:
-        def go() -> None:
-            r = run()
-            if r is not None:
-                show((chosen["eval"] if chosen["eval"] >= 0 else best(r)) + by)
+    def pick(i: int) -> None:
+        w, _ = GOALS[goal_names[i]]
+        if apply({k: getattr(w, k) for k in rewards.TERMS}):
+            if w.drift > 0:
+                v.set_drift(True)
+            show_weights()
 
-        return go
+    goal = Choice(goal_names, matching_goal(), pick)
+    if v.agent is None and goal.index < 0:  # nobody's driving with these weights yet: start on Race
+        goal.set(0)
+        pick(0)
 
     def update() -> None:
-        r = run()
-        if r is None:
-            about.text = "no runs with recorded drives yet\ntrain one, or bring one in with\n"
-            about.text += "sdc import <run folder or .zip>"
+        w = v.env.weights
+        current = {name: float(x) for name, x in zip(rewards.TERMS, w, strict=True)}
+        if current != weights:  # a new env: a driver loaded, or the number of cars changed
+            weights.update(current)
+            show_weights()
+        goal.set(matching_goal())
+        speed.set(SPEEDS.index(v.speed))
+        sync(paused, v.paused)
+        if goal.index >= 0:
+            about.text = GOALS[goal_names[goal.index]][1]
+        elif all(weights[k] == getattr(DEFAULT, k) for k in rewards.TERMS):
+            about.text = "pick a goal, or it just learns to finish laps"
         else:
-            weights = ", ".join(f"{k} {w:g}" for k, w in r.weights.items() if w)
-            about.text = f"{r.name}  ({chosen['run'] + 1} of {len(runs)})\n{r.summary()}\n{weights}"
-        if v.playback is not None:
-            pb = v.playback
-            score = next(
-                (row["laps"] for row in pb.run.evals if row["transitions"] == pb.transitions), None
-            )
-            shown = f"{score:.2f} laps" if score is not None else ""
-            watching.text = f"watching {pb.run.name} at {pb.transitions:,} {shown}"
-        else:
-            watching.text = v.library_status or "pick a run, then Best or a point in training"
+            about.text = "your own mix, see More options"
+        part = v.last_terms * w * rewards.SIGNS / np.abs(w).sum()
+        values = [f"{value:+.4f}" for value in part]
+        names = [n.replace("_", " ") for n in rewards.TERMS]
+        columns = (names[:half], values[:half], names[half:], values[half:])
+        for k, column in enumerate(columns):
+            breakdown[k].text = "\n".join(column)
+        training = v.training
+        if training is None:
+            began["at"] = 0.0
+            start.set_text("Start teaching")
+            progress.text = v.train_status or "it practises on random tracks as you watch"
+            return
+        began["at"] = began["at"] or time.monotonic()
+        minutes, seconds = divmod(int(time.monotonic() - began["at"]), 60)
+        best = v.stats.get("best")
+        tested = f"best so far: {best:.1f} laps on a test track" if best else "not tested yet"
+        progress.text = f"teaching for {minutes} min {seconds:02d} s\n{tested}"
+        start.set_text("Saving...  click to stop now" if training.stop_asked else "Stop teaching")
 
-    refresh()
-    body = Column(
-        Heading("Runs"),
-        Row(Button("< Previous", step_run(-1)), Button("Next run >", step_run(1))),
-        about,
-        Heading("Watch its evaluation drives"),
-        Row(
-            Button("Best", show),
-            Button("< Earlier", step_eval(-1)),
-            Button("Later >", step_eval(1)),
-        ),
-        Row(Button("Next track  N", v.next_track), Button("Stop replay", v.stop_playback)),
-        watching,
+    weights_body = Column(
+        *sliders.values(), weights_note, Heading("Last step, watched car"), Row(*breakdown)
     )
-    return Tab("Library", body, update)
+    body = Column(
+        Label("What should it learn?", DIM),
+        goal,
+        about,
+        Spacer(),
+        start,
+        progress,
+        more(
+            v,
+            Column(
+                Cycle("Practise on", TRACK_CHOICES, v.train_tracks_mode, v.set_train_tracks),
+                Row(paused, speed_line),
+                Heading("Reward weights"),
+                weights_body,
+            ),
+        ),
+    )
+    return Tab(
+        "Teach",
+        body,
+        update,
+        "Teach a new driver",
+        "a new car learns by trial and error",
+        icon="teach",
+    )
+
+
+def tracks_tab(v: Viewer) -> Tab:
+    shown = note(width=40)
+    status = note(width=44)
+    tool = v.draw_tool
+    look = theme_choice(v)
+
+    def stroke_do(action: str) -> Callable[[], None]:
+        def run() -> None:
+            if tool.stroke is not None:
+                getattr(tool.stroke, action)()
+
+        return run
+
+    width = Slider("Road width", *WIDTH_RANGE, tool.width, tool.set_width, "{:.1f} m", 0.1)
+    normal = Column(
+        shown,
+        Row(Button("Next track", v.next_track), Button("New random track", v.generate_track)),
+        BigButton("Draw my own", v.start_drawing),
+        Label("Look", DIM),
+        look,
+        more(v, Column(Button("Carry on drawing this track", v.continue_drawing))),
+    )
+    drawing = Column(
+        status,
+        Row(Button("Undo", stroke_do("undo")), Button("Redo", stroke_do("redo"))),
+        Row(Button("Close the loop", stroke_do("close")), Button("Cancel", v.cancel_drawing)),
+        BigButton("Save track", v.finish_drawing),
+        width,
+    )
+    switch = Switch(normal, drawing)
+
+    def update() -> None:
+        if switch.show(1 if tool.active else 0):
+            v.menu.refresh_panel()
+        track = v.scene.track
+        kind = "loop" if track.closed else "open track"
+        shown.text = f"track {v.track_index + 1} of {len(v.tracks)}: a {track.length:.0f} m {kind}"
+        look.set(THEMES.index(v.theme.name))
+        if width.value != tool.width:  # Shift+wheel changes it too
+            width.value = tool.width
+            width.refresh()
+        status.text = tool.status() or v.draw_status or "hold the left mouse button and draw"
+
+    return Tab(
+        "Tracks", Column(switch), update, "Tracks", "pick one, or draw your own", icon="tracks"
+    )
+
+
+def settings_tab(v: Viewer) -> Tab:
+    look = theme_choice(v)
+    sensors = Toggle("Show what the car senses", v.show_sensors, v.set_sensors)
+    shown = v.env.n if v.env.n in CAR_COUNTS else CAR_COUNTS[-1]
+    cars = Choice(
+        [str(n) for n in CAR_COUNTS], CAR_COUNTS.index(shown), lambda i: v.set_cars(CAR_COUNTS[i])
+    )
+
+    def update() -> None:
+        sync(sensors, v.show_sensors)
+        look.set(THEMES.index(v.theme.name))
+        if v.env.n in CAR_COUNTS:
+            cars.set(CAR_COUNTS.index(v.env.n))
+
+    body = Column(
+        Label("Cars on the track", DIM),
+        cars,
+        Label("Track look", DIM),
+        look,
+        sensors,
+        Label("Text size", DIM),
+        Choice(
+            [f"{s:.0%}" for s in UI_SCALES],
+            UI_SCALES.index(v.ui_setting),
+            lambda i: v.set_ui_scale(UI_SCALES[i]),
+        ),
+    )
+    return Tab("Settings", body, update, right=True, icon="settings", icon_only=True)
+
+
+def help_tab(v: Viewer) -> Tab:
+    keys = Label("\n".join(k for k, _ in KEYS), TEXT, bold=True)
+    what = Label("\n".join(w for _, w in KEYS), DIM)
+    body = Column(Row(keys, what, gap=2 * GAP, stretch=False))
+    return Tab("Help", body, title="Keyboard", right=True, icon="help", icon_only=True)
 
 
 def tabs(v: Viewer) -> list[Tab]:
-    return [track_tab(v), car_tab(v), train_tab(v), rewards_tab(v), drive_tab(v), library_tab(v)]
+    return [
+        watch_tab(v),
+        drive_tab(v),
+        teach_tab(v),
+        tracks_tab(v),
+        settings_tab(v),
+        help_tab(v),
+    ]
