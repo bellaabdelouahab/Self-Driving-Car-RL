@@ -150,6 +150,8 @@ class Viewer(pyglet.window.Window):
         self.stats: dict[str, Any] = {}
         self.obs = env.reset(track=tracks[0])
         self.scene = Scene.from_env(env, np.zeros(env.n))
+        self.before = self.scene  # the scene one step back, to draw the cars between the two
+        self.stepped_at = time.perf_counter()
         self.texture, self.box = car_texture(env.car)
         bx, by, bw, bh = self.box
         self.texture.anchor_x, self.texture.anchor_y = int(bx + bw / 2), int(by + bh / 2)
@@ -549,8 +551,16 @@ class Viewer(pyglet.window.Window):
     def to_screen(self, points: np.ndarray) -> np.ndarray:
         return self.camera.to_screen(points)
 
+    def shown(self) -> Scene:
+        """Where to draw the cars right now: between the last two steps."""
+        if self.training is not None:
+            return self.scene
+        t = (time.perf_counter() - self.stepped_at) / self.env.agent_dt
+        return self.scene.since(self.before, t)
+
     def animate(self, dt: float) -> None:
-        sc, i = self.scene, min(self.focus, self.scene.n - 1)
+        sc = self.shown()
+        i = min(self.focus, sc.n - 1)
         self.camera.follow(np.array([sc.x[i], sc.y[i]]), dt)
         self.camera.chase(np.array([sc.x[i], sc.y[i]]), float(sc.yaw[i]), dt)
 
@@ -658,6 +668,8 @@ class Viewer(pyglet.window.Window):
         if self.training is not None:
             self._poll_training()
             return
+        if not self.paused and not self.draw_tool.active:
+            self.before, self.stepped_at = self.scene, time.perf_counter()
         if self.playback is not None:
             if not self.paused:
                 self.playback.advance(self.speed or 4)
@@ -841,7 +853,7 @@ class Viewer(pyglet.window.Window):
             self.top_batch.draw()
 
     def _place_cars(self) -> None:
-        sc, i = self.scene, self.focus
+        sc, i = self.shown(), self.focus
         # LiDAR of the focused car
         origin, ends = sc.beams(i)
         o, e = self.to_screen(origin), self.to_screen(ends)

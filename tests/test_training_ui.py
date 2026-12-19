@@ -124,3 +124,21 @@ def test_kill_stops_a_run_at_once(tmp_path):
     start = time.monotonic()
     training.kill()
     assert not training.alive and time.monotonic() - start < 10
+
+
+def test_cars_are_drawn_between_steps():
+    env = BatchedEnv(Car.builtin(), TrackPool(1, seed=0), EnvSettings(cars=2), seed=0)
+    env.reset()
+    before = Scene.from_env(env, np.zeros(2))
+    env.step(np.tile([0.0, 1.0, 0.0], (2, 1)))
+    after = Scene.from_env(env, np.zeros(2))
+    after.x = after.x.copy()
+    after.x[1] += 20.0  # car 1 restarted somewhere else
+    after.yaw = after.yaw.copy()
+    after.yaw[0] = before.yaw[0] + 2 * np.pi - 0.2  # a small turn across the wrap
+    half = after.since(before, 0.5)
+    assert half.x[0] == pytest.approx((before.x[0] + after.x[0]) / 2)
+    assert half.yaw[0] == pytest.approx(before.yaw[0] - 0.1)
+    assert half.x[1] == pytest.approx(after.x[1])  # no sweep across the track after a restart
+    assert after.since(before, 1.5) is after
+    assert after.since(before, -1).x[0] == pytest.approx(before.x[0])
