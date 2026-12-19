@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 (unreleased)
+## 2.0.0 (2026-12-22)
 
 A rewrite of the 2022 project: a new simulator, new learners and a new app.
 
