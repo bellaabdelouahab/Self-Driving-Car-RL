@@ -231,7 +231,9 @@ def watch_tab(v: Viewer) -> Tab:
                 status.text = "faded cars are copies of it: click to watch"
         else:
             status.text = ""
+        watch.set_text("Back to live driving" if v.playback is not None else "Watch it drive")
 
+    watch = BigButton("Watch it drive", live)
     card: list[Widget] = [name]
     if len(runs) > 1:
         back, on = Button("", step_run(-1), icon="left"), Button("", step_run(1), icon="right")
@@ -240,7 +242,7 @@ def watch_tab(v: Viewer) -> Tab:
         *card,
         facts,
         Spacer(),
-        BigButton("Watch it drive", live),
+        watch,
         status,
         speed_line,
         camera,
@@ -446,7 +448,9 @@ def car_tab(v: Viewer) -> Tab:
 
     def update() -> None:
         sync(drift, v.env.settings.drift)
-        if not v.env.settings.drift and v.tuning.grip != 1:
+        if v.training is not None:
+            hint.text = "changes the cars here, not the ones training"
+        elif not v.env.settings.drift and v.tuning.grip != 1:
             hint.text = "grip only matters with slippery tyres on"
         elif v.tuning != Tuning():
             hint.text = "the driver never trained on this car"
@@ -480,30 +484,55 @@ def tracks_tab(v: Viewer) -> Tab:
         return run
 
     width = Slider("Road width", *WIDTH_RANGE, tool.width, tool.set_width, "{:.1f} m", 0.1)
+    obstacles = Choice(["None", "Cones and tyres", "People"], obstacle_index(v), v.set_obstacles)
+    obstacle_note = note(width=44)
+    save = BigButton("Save track", v.finish_drawing)
     normal = Column(
         shown,
         Row(Button("Next track", v.next_track), Button("New random track", v.generate_track)),
         BigButton("Draw my own", v.start_drawing),
         Label("Look", DIM),
         look,
+        Label("On the road", DIM),
+        obstacles,
+        obstacle_note,
         more(v, Column(Button("Carry on drawing this track", v.continue_drawing))),
     )
     drawing = Column(
         status,
+        save,
         Row(Button("Undo", stroke_do("undo")), Button("Redo", stroke_do("redo"))),
         Row(Button("Close the loop", stroke_do("close")), Button("Cancel", v.cancel_drawing)),
-        BigButton("Save track", v.finish_drawing),
         width,
+        Label("Enter saves, Esc cancels, Ctrl+Z undoes", FAINT, size=SMALL),
     )
     switch = Switch(normal, drawing)
 
     def update() -> None:
+        panel = v.menu.panels[v.menu.index("Tracks")]
+        panel.title.text = "Drawing a track" if tool.active else "Tracks"
+        if panel.subtitle is not None:
+            panel.subtitle.text = (
+                "let go near the start to close it" if tool.active else "pick one, or draw your own"
+            )
         if switch.show(1 if tool.active else 0):
             v.menu.refresh_panel()
         track = v.scene.track
         kind = "loop" if track.closed else "open track"
         shown.text = f"track {v.track_index + 1} of {len(v.tracks)}: a {track.length:.0f} m {kind}"
+        if v.draw_status.startswith("saved"):
+            shown.text = v.draw_status
         look.set(THEMES.index(v.theme.name))
+        obstacles.set(obstacle_index(v))
+        if obstacles.index == 0:
+            obstacle_note.text = ""
+        elif v.agent is not None:
+            obstacle_note.text = "it never trained with these: expect crashes"
+        else:
+            obstacle_note.text = "new ones are laid out every few seconds"
+        stroke = tool.stroke
+        ready = stroke is not None and stroke.closed
+        save.set_text("Save track" if ready or stroke is None else "Save track (open ends)")
         if width.value != tool.width:  # Shift+wheel changes it too
             width.value = tool.width
             width.refresh()
@@ -512,6 +541,13 @@ def tracks_tab(v: Viewer) -> Tab:
     return Tab(
         "Tracks", Column(switch), update, "Tracks", "pick one, or draw your own", icon="tracks"
     )
+
+
+def obstacle_index(v: Viewer) -> int:
+    o = v.env.settings.obstacles
+    if o.per_10m == 0:
+        return 0
+    return 2 if o.speed[1] > 0 else 1
 
 
 def settings_tab(v: Viewer) -> Tab:
