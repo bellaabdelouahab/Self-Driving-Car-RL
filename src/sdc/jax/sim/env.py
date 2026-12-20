@@ -58,8 +58,10 @@ class JaxEnv:
         s = self.settings = settings
         if s.observation != "sim" or s.action_delay or s.observation_delay:
             raise SettingsError("the JAX env has the 'sim' observation and no delays")
-        if s.randomise.active or s.obstacles.per_10m > 0 or s.lidar.sweep:
-            raise SettingsError("the JAX env has no randomisation, obstacles or LiDAR sweep")
+        if s.randomise.replace(grip=(1.0, 1.0)).active or s.obstacles.per_10m > 0 or s.lidar.sweep:
+            raise SettingsError(
+                "the JAX env randomises only grip, and has no obstacles or LiDAR sweep"
+            )
         self.n = cars
         self.tracks, self.res = stack_tracks(tracks, s)
         # the NumPy env works out everything that doesn't change, the context included
@@ -198,6 +200,10 @@ class JaxEnv:
             scan=jnp.zeros_like(c.scan), controls=jnp.zeros_like(c.controls),
             # a key of its own, so the draws above stay what they were without disturbances
             **dict(zip(DISTURBANCE, self.disturbances(jax.random.fold_in(key, 1)), strict=True)),
+            grip=jax.random.uniform(
+                jax.random.fold_in(key, 2), (n,), minval=s.randomise.grip[0],
+                maxval=s.randomise.grip[1],
+            ),
         )  # fmt: skip
         pick = lambda new, old: jnp.where(  # noqa: E731
             mask.reshape(mask.shape + (1,) * (old.ndim - 1)), new, old
@@ -215,6 +221,7 @@ class JaxEnv:
             travelled=zero, best=zero, stall_time=zero, steps=jnp.zeros(n, jnp.int32),
             scan=jnp.zeros((n, beams)), controls=jnp.zeros((n, 3)),
             **dict(zip(DISTURBANCE, self._undisturbed(), strict=True)),
+            grip=jnp.ones(n),
         )  # fmt: skip
         k1, k2, k3 = jax.random.split(key, 3)
         c = self._place(blank, jnp.ones(n, bool), k1)
@@ -230,7 +237,7 @@ class JaxEnv:
             found = tr.patches[c.track]  # (cars, K, 4)
             dist = jnp.hypot(c.x[:, None] - found[..., 0], c.y[:, None] - found[..., 1])
             inside = jnp.clip(1 - dist / found[..., 2], 0.0, 1.0)
-            mu = self.drift[5] * jnp.min(1 - inside * (1 - found[..., 3]), axis=1)
+            mu = self.drift[5] * c.grip * jnp.min(1 - inside * (1 - found[..., 3]), axis=1)
         # what reaches the wheels; the policy (and the jerk term) see what it chose
         w = self._disturb(c, u) if s.disturbances.active else u
 
