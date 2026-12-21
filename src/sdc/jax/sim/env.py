@@ -61,7 +61,11 @@ class JaxEnv:
         s = self.settings = settings
         if s.observation != "sim" or s.action_delay or s.observation_delay:
             raise SettingsError("the JAX env has the 'sim' observation and no delays")
-        if s.randomise.replace(grip=(1.0, 1.0)).active or s.obstacles.speed[1] > 0 or s.lidar.sweep:
+        if (
+            s.randomise.replace(grip=(1.0, 1.0), told=True).active
+            or s.obstacles.speed[1] > 0
+            or s.lidar.sweep
+        ):
             raise SettingsError(
                 "the JAX env randomises only grip, its obstacles stand still, and it has no "
                 "LiDAR sweep"
@@ -72,11 +76,13 @@ class JaxEnv:
         ref = BatchedEnv(car, tracks[0], s.replace(cars=1, obstacles=ObstacleSettings()), seed=0)
         self.params = p = ref.params
         self.obs_size, self.context_size = ref.obs_size, ref.context_size
+        self.frame_size = ref.frame_size
+        self.history, self.stride = s.history, s.history_stride
         self.context = jnp.asarray(np.tile(ref.context, (cars, 1)))
         # the car's part and the drift flag; the reward weights follow, per car (`contexts`)
         self.car_context = jnp.asarray(ref.context[0, : -len(rewards.TERMS)])
         # with random grip the car knows its own, as the NumPy env tells it (context column 3)
-        self.grip_slot = 3 if s.randomise.active else None
+        self.grip_slot = 3 if s.randomise.active and s.randomise.told else None
         self.mu = p.mu
         self.weights = s.rewards.vector()
         self.grip = tuple(float(v) for v in grip_params(p))
@@ -159,7 +165,7 @@ class JaxEnv:
             [
                 rank < jnp.round(share * beams)[:, None],
                 jnp.repeat(motion[:, None], motion_inputs(s), axis=1),
-                jnp.zeros((n, self.obs_size - beams - motion_inputs(s)), bool),
+                jnp.zeros((n, self.frame_size - beams - motion_inputs(s)), bool),
             ],
             axis=1,
         )
@@ -178,7 +184,7 @@ class JaxEnv:
             jnp.zeros(n),
             jnp.ones(n),
             jnp.ones((n, 2)),
-            jnp.zeros((n, self.obs_size), bool),
+            jnp.zeros((n, self.frame_size), bool),
         )
 
     def _disturb(self, c: Cars, u: jax.Array) -> jax.Array:
@@ -222,6 +228,7 @@ class JaxEnv:
                 maxval=s.randomise.grip[1],
             ),
             discs=c.discs,
+            past=c.past,
         )  # fmt: skip
         fresh = fresh._replace(discs=self.layout(fresh, jax.random.fold_in(key, 3)))
         pick = lambda new, old: jnp.where(  # noqa: E731
@@ -241,6 +248,7 @@ class JaxEnv:
             scan=jnp.zeros((n, beams)), controls=jnp.zeros((n, 3)),
             **dict(zip(DISTURBANCE, self._undisturbed(), strict=True)),
             grip=jnp.ones(n),
+            past=jnp.zeros((n, self.history * self.stride, self.frame_size)),
             discs=jnp.broadcast_to(
                 jnp.asarray(NO_DISC), (n, self.tracks.discs.shape[2], 3)
             ),
@@ -248,7 +256,9 @@ class JaxEnv:
         k1, k2, k3 = jax.random.split(key, 3)
         c = self._place(blank, jnp.ones(n, bool), k1)
         c = c._replace(scan=self.lidar(c, k3))
-        return c, self.observe(c, k2)
+        frame = self.observe(c, k2)
+        c = c._replace(past=jnp.repeat(frame[:, None], self.history * self.stride, axis=1))
+        return c, self.with_history(frame, c.past)
 
     def step(self, c: Cars, actions: jax.Array, key: jax.Array) -> tuple[Cars, Step]:
         """`BatchedEnv.step` with (cars, 3) actions: steer, throttle -1..1, handbrake 0..1."""
@@ -324,13 +334,29 @@ class JaxEnv:
         episode_laps = c.travelled / tr.length[c.track]
         # one LiDAR pass for both: the cars due a scan, and the ones starting over where they
         # start. The last observation of an ended episode keeps its previous scan
-        final_obs = self.observe(c, k2)
+        final_obs = self.with_history(self.observe(c, k2), c.past)
         c = self._place(c, done, k3)
         due = (c.steps % self.scan_every == 0) | done
         c = c._replace(scan=jnp.where(due[:, None], self.lidar(c, k1), c.scan))
-        obs = self.observe(c, k4)
+        frame = self.observe(c, k4)
+        # a car starting over remembers standing where it starts, as `BatchedEnv.reset`
+        past = jnp.where(done[:, None, None], frame[:, None], c.past)
+        obs = self.with_history(frame, past)
+        if self.history:
+            c = c._replace(past=jnp.concatenate([past[:, 1:], frame[:, None]], axis=1))
         return c, Step(
             obs, terms, terminated, truncated, final_obs, end, episode_progress, episode_laps
+        )
+
+    def with_history(self, frame: jax.Array, past: jax.Array) -> jax.Array:
+        """`BatchedEnv._with_history`: `frame` (cars, F), then every `stride`-th of the
+        `past` (cars, history x stride, F) frames, newest first."""
+        if not self.history:
+            return frame
+        size = past.shape[1]
+        return jnp.concatenate(
+            [frame, *(past[:, size - k * self.stride] for k in range(1, self.history + 1))],
+            axis=1,
         )
 
     def contexts(self, weights: jax.Array, grip: jax.Array | None = None) -> jax.Array:
