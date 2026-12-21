@@ -226,12 +226,12 @@
     ]
   },
   "memory": {
-    "schema": 1,
-    "units": 128,
-    "belief": 16,
+    "schema": 2,
+    "units": 64,
     "sequence": 80,
-    "burn_in": 40,
-    "guess_weight": 1.0,
-    "stretches": 32
+    "burn_in": 20,
+    "stretches": 64,
+    "updates": 16,
+    "learning_rate": 0.001
   }
 }

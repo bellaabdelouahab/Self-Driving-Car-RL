@@ -26,16 +26,16 @@ import jax.numpy as jnp
 import numpy as np
 
 from sdc.agents import sac as keras_sac
-from sdc.agents.memory import Remembering, memory_path
+from sdc.agents.memory import GUESSES, Remembering, feel_columns, memory_path
 from sdc.agents.nets import fit, widen_rows
 from sdc.jax.agents import memory as mem
-from sdc.jax.agents.sac import SAC, Batch, State, Stretches, from_keras, keras_weights
+from sdc.jax.agents.sac import SAC, Batch, State, from_keras, keras_weights
 from sdc.jax.sim import JaxEnv
 from sdc.jax.training import generalist
 from sdc.settings import SettingsError
 from sdc.sim import rewards
 from sdc.sim.car import Car
-from sdc.sim.env import BRAKE_FAILURE, PULL, SENSITIVITY, End
+from sdc.sim.env import End, motion_inputs
 from sdc.sim.track import Track
 from sdc.sim.track_gen import TrackPool
 from sdc.training.context import Curriculum
@@ -51,16 +51,10 @@ class Replay:
 
     @staticmethod
     def empty(capacity: int, obs: int, memory: bool = False) -> dict[str, jax.Array]:
-        # for a driver with memory, rows are written a step of every car at a time, so car c's
-        # steps sit `cars` rows apart and stretches of them can be read back
-        extra = (
-            {
-                "first": jnp.zeros(capacity, bool),
-                "truth": jnp.zeros((capacity, len(mem.TRUTHS)), jnp.float32),
-            }
-            if memory
-            else {}
-        )
+        extra = {}
+        if memory:  # what the memory learns from: where drives start, and the right answers
+            extra["first"] = jnp.zeros(capacity, bool)
+            extra["answers"] = jnp.zeros((capacity, len(GUESSES)), jnp.float32)
         return {
             **extra,
             "obs": jnp.zeros((capacity, obs), jnp.float32),
@@ -71,21 +65,6 @@ class Replay:
             "grip": jnp.ones(capacity, jnp.float32),
             "terminated": jnp.zeros(capacity, jnp.float32),
         }
-
-
-def truths(c: Any) -> jax.Array:
-    """What the guess head should say for each car (agents.memory.TRUTHS), (cars, 5)."""
-    on = c.steps[:, None] >= c.disturb_at
-    return jnp.stack(
-        [
-            c.grip - 1,
-            jnp.where(on[:, PULL], c.pull, 0.0),
-            jnp.where(on[:, BRAKE_FAILURE], 1 - c.brake_kept, 0.0),
-            jnp.where(on[:, SENSITIVITY], c.gain[:, 0] - 1, 0.0),
-            jnp.where(on[:, SENSITIVITY], c.gain[:, 1] - 1, 0.0),
-        ],
-        axis=1,
-    ).astype(jnp.float32)
 
 
 def widened(saved: list[np.ndarray], like: Any) -> list[np.ndarray]:
@@ -128,26 +107,27 @@ class JaxTrainer:
         self.eval_tracks = TrackPool(s.eval_tracks, seed=s.seed + 10_000, settings=s.tracks).tracks
         self.env = env = JaxEnv(self.car, tracks, s.env, jx.cars, s.seed)
         decay = round(max(s.transitions - s.sac.learning_starts, 0) * s.sac.replay_ratio)
-        m = self.memory = s.memory
-        belief = m.belief if m is not None else 0
-        self.sac = SAC(
-            env.obs_size + belief + env.context_size, s.sac, jx.final_learning_rate, decay,
-            memory=m, memory_inputs=env.obs_size + env.context_size,
-        )  # fmt: skip
+        # a driver with a memory sees its guesses about the car after the observation
+        self.memory: mem.MemoryLearner | None = None
+        self.senses = env.obs_size
         self.capacity = s.sac.replay_size
-        if m is not None:
-            self.capacity = s.sac.replay_size // jx.cars * jx.cars
-            if self.capacity < jx.cars * m.sequence:
+        if s.memory is not None:
+            feels = feel_columns(s.env.lidar.beams, motion_inputs(s.env))
+            self.memory = mem.MemoryLearner(s.memory, feels)
+            self.senses += len(GUESSES)
+            self.capacity -= self.capacity % jx.cars  # whole steps of every car
+            if self.capacity < jx.cars * s.memory.sequence:
                 raise SettingsError("memory: the replay must hold a stretch of every car")
+        self.sac = SAC(self.senses + env.context_size, s.sac, jx.final_learning_rate, decay)
         # plays the exported actor in evaluations, and saves it as best.keras; on the CPU,
         # so TensorFlow doesn't take the GPU memory JAX has reserved
         import tensorflow as tf
 
         tf.config.set_visible_devices([], "GPU")
         self.player = keras_sac.SAC(
-            env.obs_size + belief, env.context_size, s.sac.replace(batch_size=1, replay_size=1)
+            self.senses, env.context_size, s.sac.replace(batch_size=1, replay_size=1)
         )
-        self.learned_names = ("loss", "q", "entropy") + (("guess",) if m is not None else ())
+        self.learned = ("loss", "q", "entropy") + (("guess_error",) if self.memory else ())
         self.updates_per_call = max(1, round(jx.cars * jx.steps_per_call * s.sac.replay_ratio))
         self.transitions = self.updates = self.episodes = 0
         self.best = -np.inf
@@ -172,16 +152,20 @@ class JaxTrainer:
             "obs": obs,
             "ret": jnp.zeros(jx.cars),
             "sac": self.sac.init(jax.random.fold_in(key, 1)),
-            "replay": Replay.empty(self.capacity, env.obs_size, m is not None),
+            "replay": Replay.empty(self.capacity, self.senses, self.memory is not None),
             "next": jnp.zeros((), jnp.int32),
             "size": jnp.zeros((), jnp.int32),
             "key": jax.random.fold_in(key, 2),
             **extra,
         }
-        if m is not None:  # each car's memory, emptied as its episode starts ("first")
-            shape = (jx.cars, m.units)
-            self.carry |= {"h": jnp.zeros(shape), "c": jnp.zeros(shape)}
-            self.carry["first"] = jnp.ones(jx.cars, bool)
+        if self.memory is not None:
+            p, opt = self.memory.init(jax.random.fold_in(key, 4))
+            h, c = (jnp.zeros((jx.cars, s.memory.units)) for _ in range(2))  # type: ignore[union-attr]
+            first = jnp.ones(jx.cars, bool)
+            self.carry |= {"memory": p, "memory_opt": opt, "first": first}
+            self.carry["obs"], self.carry["h"], self.carry["c"] = self._remember(
+                p, h, c, obs, first
+            )
         self._call = jax.jit(self._iteration, donate_argnums=0)
         if (folder / "checkpoint" / "trainer.json").exists():
             self._resume()
@@ -201,14 +185,26 @@ class JaxTrainer:
         drawn = generalist.sample_weights(s.generalist, s.sac.gamma, key, n)
         return jnp.where(jnp.asarray(stage) >= generalist.SAMPLED, drawn, base)
 
+    def _remember(
+        self, p: mem.Weights, h: jax.Array, c: jax.Array, obs: jax.Array, first: jax.Array
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+        """The observation with the memory's guesses added, and the memory after it. Cars
+        starting a drive (`first`) start with an empty one."""
+        assert self.memory is not None
+        h, c = (jnp.where(first[:, None], 0.0, m) for m in (h, c))
+        h, c = mem.step(p, h, c, obs[:, self.memory.feels])
+        return jnp.concatenate([obs, mem.guess(p, h)], axis=1), h, c
+
     # --- the compiled part ---
 
     def _iteration(self, carry: dict[str, Any]) -> tuple[dict[str, Any], jax.Array]:
         """`steps_per_call` env steps, then their updates. Returns the new carry and sums of
         (episodes, laps, crashes, returns, loss, q, entropy) for the log."""
         s, env, sac = self.settings, self.env, self.sac
-        n, capacity, batch, m = env.n, self.capacity, s.sac.batch_size, self.memory
-        ready_at = max(s.sac.learning_starts, batch, n * m.sequence if m else 0)
+        n, capacity, batch, memory = env.n, self.capacity, s.sac.batch_size, self.memory
+        ready_at = max(s.sac.learning_starts, batch)
+        if memory is not None:
+            ready_at = max(ready_at, n * memory.s.sequence)
         base = jnp.broadcast_to(self.base, (n, self.base.shape[0]))
         stage = carry.get("stage", jnp.zeros((), jnp.int32))
         relabelling = (stage >= generalist.SAMPLED) & (s.generalist.relabel_share > 0)
@@ -218,19 +214,7 @@ class JaxTrainer:
             obs = carry["obs"]
             weights = carry.get("weights", base)
             grip = carry["cars"].grip
-            ctx = env.contexts(weights, grip)
-            if m is not None:  # the memory reads the step, and the driver its belief
-                memory = carry["sac"].memory
-                empty = carry["first"][:, None]
-                h, c = mem.step(
-                    memory,
-                    jnp.where(empty, 0.0, carry["h"]),
-                    jnp.where(empty, 0.0, carry["c"]),
-                    jnp.concatenate([obs, ctx], axis=1),
-                )
-                x = jnp.concatenate([obs, mem.belief(memory, h), ctx], axis=1)
-            else:
-                x = jnp.concatenate([obs, ctx], axis=1)
+            x = jnp.concatenate([obs, env.contexts(weights, grip)], axis=1)
             ready = carry["size"] >= ready_at
             a = jnp.where(
                 ready,
@@ -242,20 +226,28 @@ class JaxTrainer:
             done = out.terminated | out.truncated
             rows = (carry["next"] + jnp.arange(n)) % capacity
             replay = carry["replay"]
+            next_obs, ended_on = out.obs, out.final_obs
+            remembered = {}
+            if memory is not None:
+                learnt = {"first": carry["first"], "answers": mem.answers(carry["cars"])}
+                next_obs, h, c = self._remember(
+                    carry["memory"], carry["h"], carry["c"], out.obs, done
+                )
+                # a drive that just ended keeps the guesses it had
+                ended_on = jnp.concatenate([ended_on, obs[:, env.obs_size :]], axis=1)
+                remembered = {"h": h, "c": c, "first": done}
             replay = {
                 "obs": replay["obs"].at[rows].set(obs),
                 "next_obs": replay["next_obs"]
                 .at[rows]
-                .set(jnp.where(done[:, None], out.final_obs, out.obs)),
+                .set(jnp.where(done[:, None], ended_on, next_obs)),
                 "action": replay["action"].at[rows].set(a),
                 "terms": replay["terms"].at[rows].set(out.terms.astype(jnp.float32)),
                 "weights": replay["weights"].at[rows].set(weights),
                 "grip": replay["grip"].at[rows].set(grip),
                 "terminated": replay["terminated"].at[rows].set(out.terminated),
+                **({k: replay[k].at[rows].set(v) for k, v in learnt.items()} if memory else {}),
             }
-            if m is not None:
-                replay["first"] = carry["replay"]["first"].at[rows].set(carry["first"])
-                replay["truth"] = carry["replay"]["truth"].at[rows].set(truths(carry["cars"]))
             ret = carry["ret"] + generalist.combine(out.terms, weights)
             crashed = (out.end == End.CRASH) | (out.end == End.SPIN) | (out.end == End.STALL)
             stats = jnp.stack(
@@ -269,15 +261,14 @@ class JaxTrainer:
             carry = {
                 **carry,
                 "cars": cars,
-                "obs": out.obs,
+                "obs": next_obs,
+                **remembered,
                 "ret": jnp.where(done, 0.0, ret),
                 "replay": replay,
                 "next": (carry["next"] + n) % capacity,
                 "size": jnp.minimum(carry["size"] + n, capacity),
                 "key": key,
             }
-            if m is not None:
-                carry |= {"h": h, "c": c, "first": done}
             if "weights" in carry:  # cars starting over draw their next episode's weights
                 fresh = self._episode_weights(stage, k4)
                 carry["weights"] = jnp.where(done[:, None], fresh, weights)
@@ -310,56 +301,35 @@ class JaxTrainer:
             state, stats = sac.update(state, b, k2)
             return (state, key), stats
 
-        def learn_stretches(state_key: tuple[Any, jax.Array], _: None) -> tuple[Any, jax.Array]:
-            """`learn` for a driver with memory: stretches of one car's consecutive steps."""
-            assert m is not None
-            state, key = state_key
-            key, k1, k2, k3, k4, k5 = jax.random.split(key, 6)
-            count = m.stretches
-            rows_held, filled = capacity // n, carry["size"] // n
-            # the oldest step still held; a stretch never runs past the newest
-            oldest = jnp.where(carry["size"] >= capacity, carry["next"] // n, 0)
-            t0 = oldest + jax.random.randint(k1, (count,), 0, filled - m.sequence + 1)
-            car = jax.random.randint(k5, (count,), 0, n)
-            i = ((t0[:, None] + jnp.arange(m.sequence)) % rows_held) * n + car[:, None]
-            r = carry["replay"]
-            # relabelled stretches keep one set of weights all along
-            g = s.generalist
-            fresh = relabelling & (jax.random.uniform(k3, (count,)) < g.relabel_share)
-            drawn = generalist.sample_weights(g, s.sac.gamma, k4, count)
-            new = jnp.where(fresh[:, None], drawn, jnp.nan)
-            new = jnp.broadcast_to(new[:, None], (count, m.sequence, new.shape[-1]))
-            flat = i.reshape(-1)
-            reward, ctx = generalist.relabel(
-                env.contexts(r["weights"][flat], r["grip"][flat]),
-                r["terms"][flat],
-                new.reshape(-1, new.shape[-1]),
-            )
-            shape = (count, m.sequence)
-            b = Stretches(
-                r["obs"][i],
-                ctx.reshape(*shape, -1),
-                r["action"][i],
-                (reward * s.sac.reward_scale).reshape(shape),
-                r["next_obs"][i],
-                r["terminated"][i],
-                r["first"][i],
-                r["truth"][i],
-            )
-            state, stats = sac.update_stretches(state, b, k2)
-            return (state, key), stats
+        def learn_the_car(carry: dict[str, Any]) -> tuple[dict[str, Any], jax.Array]:
+            """The memory's own updates: guess what is different about the car."""
+            assert memory is not None
+            r, full = carry["replay"], carry["size"] >= capacity
+            oldest = jnp.where(full, carry["next"] // n, 0)
+
+            def one(now: tuple[Any, Any], key: jax.Array) -> tuple[tuple[Any, Any], jax.Array]:
+                i = memory.rows(key, n, oldest, carry["size"] // n, capacity // n)
+                p, opt, wrong = memory.update(*now, r["obs"][i], r["first"][i], r["answers"][i])
+                return (p, opt), wrong
+
+            key, k1 = jax.random.split(carry["key"])
+            keys = jax.random.split(k1, memory.s.updates)
+            (p, opt), wrong = jax.lax.scan(one, (carry["memory"], carry["memory_opt"]), keys)
+            return {**carry, "memory": p, "memory_opt": opt, "key": key}, wrong.mean()
 
         def train(carry: dict[str, Any]) -> tuple[dict[str, Any], jax.Array]:
             (state, key), stats = jax.lax.scan(
-                learn if m is None else learn_stretches,
-                (carry["sac"], carry["key"]),
-                None,
-                self.updates_per_call,
+                learn, (carry["sac"], carry["key"]), None, self.updates_per_call
             )
-            return {**carry, "sac": state, "key": key}, stats.mean(axis=0)
+            carry = {**carry, "sac": state, "key": key}
+            stats = stats.mean(axis=0)
+            if memory is not None:
+                carry, wrong = learn_the_car(carry)
+                stats = jnp.append(stats, wrong)
+            return carry, stats
 
         def wait(carry: dict[str, Any]) -> tuple[dict[str, Any], jax.Array]:
-            return carry, jnp.full(len(self.learned_names), jnp.nan)
+            return carry, jnp.full(len(self.learned), jnp.nan)
 
         carry, learned = jax.lax.cond(carry["size"] >= ready_at, train, wait, carry)
         return carry, jnp.concatenate([driven.sum(axis=0), learned])
@@ -370,7 +340,7 @@ class JaxTrainer:
         s = self.settings
         per_call = self.env.n * s.jax.steps_per_call  # type: ignore[union-attr]
         sums, started, started_at = np.zeros(4), time.perf_counter(), self.transitions
-        learned = np.full(len(self.learned_names), np.nan)
+        learned = np.full(len(self.learned), np.nan)
         while self.transitions < s.transitions:
             self.carry, out = self._call(self.carry)
             out = np.asarray(out)
@@ -395,10 +365,7 @@ class JaxTrainer:
                     "return": round(sums[3] / ended, 4),
                     "laps": round(sums[1] / ended, 4),
                     "crash": round(sums[2] / ended, 4),
-                    **{
-                        k: round(float(v), 4)
-                        for k, v in zip(self.learned_names, learned, strict=True)
-                    },
+                    **{k: round(float(v), 4) for k, v in zip(self.learned, learned, strict=True)},
                     "alpha": round(alpha, 4),
                 }
                 self._write("train.csv", row)
@@ -419,14 +386,13 @@ class JaxTrainer:
     def _evaluate(self) -> None:
         s = self.settings
         self.player.actor.set_weights(keras_weights(self.carry["sac"].actor))
-        memory = self.carry["sac"].memory
-        player: Any = self.player
-        if memory is not None:
-            player = Remembering(self.player, mem.numpy_params(memory))
+        driver: Any = self.player
+        if self.memory is not None:
+            driver = Remembering(driver, self.memory.for_the_app(self.carry["memory"]))
         recorder = EvalRecorder() if s.keep_episodes else None
         env = s.env if s.eval_seconds is None else s.env.replace(episode_seconds=s.eval_seconds)
         result = evaluate(
-            player, self.car, self.eval_tracks, env, s.eval_cars, s.seed, recorder=recorder
+            driver, self.car, self.eval_tracks, env, s.eval_cars, s.seed, recorder=recorder
         )
         assert result is not None  # nothing stops it
         if recorder is not None:
@@ -436,27 +402,26 @@ class JaxTrainer:
         log.info("eval at %d: %s", self.transitions, result.as_row())
         if result.laps > self.best:
             self.best = result.laps
-            self._save_policy("best.keras")
+            self._save_driver("best.keras")
         # the fewest crashes, laps breaking ties: the driver to pick when crashing matters most
         safety = (-result.crash_rate, result.laps)
         if safety > self.safest:
             self.safest = safety
-            self._save_policy("safest.keras")
+            self._save_driver("safest.keras")
         # a generalist is scored at the run's own weights, like the Keras trainer's
         if self.curriculum is not None and self.curriculum.advance(result.laps):
             self.curriculum.stage = generalist.jax_stage(self.curriculum.stage)
             self.carry = {**self.carry, "stage": jnp.asarray(self.curriculum.stage, jnp.int32)}
             log.info("curriculum: on to stage %d, %s", self.curriculum.stage, self.curriculum.name)
 
-    def _save_policy(self, name: str) -> None:
-        """The actor, and beside it the memory it drives with (agents/memory.py)."""
+    # --- saving ---
+
+    def _save_driver(self, name: str) -> None:
         path = self.folder / name
         self.player.save_policy(path)
-        memory = self.carry["sac"].memory
-        if memory is not None:
-            np.savez(memory_path(path), **mem.numpy_params(memory))  # type: ignore[arg-type]
-
-    # --- saving ---
+        if self.memory is not None:
+            parts: dict[str, Any] = self.memory.for_the_app(self.carry["memory"])
+            np.savez(memory_path(path), **parts)
 
     def _saved(self) -> dict[str, Any]:
         """What a checkpoint keeps: the agent and the cars, not the replay buffer."""
