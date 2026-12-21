@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A second built-in driver, the all-rounder: it copes when the car changes under it.
+- A Car panel changes tyre grip, brakes, motor power, steering pull and drifting while the car drives.
+- Cars glide at the screen's frame rate instead of jumping 20 times a second.
+- One car by default; extra cars are faded copies of the same driver, the watched one ringed.
+- Teach is now Train; drawn icons; plainer, shorter text.
+- Drawing a track keeps its tools open, docked out of the way; obstacles and people from the Tracks panel.
+
 ## 2.0.0 (2026-12-22)
 
 A rewrite of the 2022 project: a new simulator, new learners and a new app.
