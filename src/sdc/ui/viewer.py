@@ -158,7 +158,7 @@ class Viewer(pyglet.window.Window):
         self.train_tracks_mode = 0  # see set_train_tracks
         self.tuning = Tuning()  # the Car panel's changes, kept when the env is rebuilt
         self.stats: dict[str, Any] = {}
-        self.obs = env.reset(track=tracks[0])
+        self.obs = self._fresh(env.reset(track=tracks[0]))
         self.scene = Scene.from_env(env, np.zeros(env.n))
         self.before = self.scene  # the scene one step back, to draw the cars between the two
         self.stepped_at = time.perf_counter()
@@ -223,7 +223,7 @@ class Viewer(pyglet.window.Window):
         if self.training is not None or self.playback is not None or self.draw_tool.active:
             return  # the trainer picks its tracks
         self.track_index = index
-        self.obs = self.env.reset(track=self.tracks[index])
+        self.obs = self._fresh(self.env.reset(track=self.tracks[index]))
         self.scene = Scene.from_env(self.env, np.zeros(self.env.n))
         self._build_track()
         self.fit()
@@ -329,7 +329,7 @@ class Viewer(pyglet.window.Window):
         self.texture, self.box = car_texture(env.car)
         bx, by, bw, bh = self.box
         self.texture.anchor_x, self.texture.anchor_y = int(bx + bw / 2), int(by + bh / 2)
-        self.obs = env.reset(track=self.tracks[self.track_index])
+        self.obs = self._fresh(env.reset(track=self.tracks[self.track_index]))
         self.scene = Scene.from_env(env, np.zeros(env.n))
         self._build_track()
         self.fit()
@@ -412,7 +412,7 @@ class Viewer(pyglet.window.Window):
         self.env.set_rewards(
             RewardWeights(**dict(zip(rewards.TERMS, map(float, old.weights), strict=True)))
         )
-        self.obs = self.env.reset(track=self.tracks[self.track_index])
+        self.obs = self._fresh(self.env.reset(track=self.tracks[self.track_index]))
         self.scene = Scene.from_env(self.env, np.zeros(n))
         self.focus = min(self.focus, n - 1)
 
@@ -718,6 +718,13 @@ class Viewer(pyglet.window.Window):
         while time.perf_counter() - start < MAX_STEP_TIME:
             self.step()
 
+    def _fresh(self, obs: np.ndarray) -> np.ndarray:
+        """Observations of a reset env, with the driver's memory (if it has one) emptied."""
+        forget = getattr(self.agent, "forget", None)
+        if forget is not None:
+            forget()
+        return obs
+
     def step(self) -> None:
         env = self.env
         if env.tuning != self.tuning:  # a new env: a driver loaded, or the number of cars changed
@@ -740,6 +747,9 @@ class Viewer(pyglet.window.Window):
         self.obs = out.obs
         self.last_terms = out.terms[self.focus]
         done = out.terminated | out.truncated
+        forget = getattr(self.agent, "forget", None)
+        if forget is not None:  # a driver with memory starts a new drive empty
+            forget(done)
         if done[self.focus]:
             self.last_end = f"last: {End(int(out.end[self.focus])).name.lower()} "
             self.last_end += f"after {out.episode_progress[self.focus] / env.track.length:.2f} laps"
