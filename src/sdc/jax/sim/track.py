@@ -11,10 +11,13 @@ import numpy as np
 
 from sdc.settings import SettingsError
 from sdc.sim.env import EnvSettings
+from sdc.sim.obstacles import lay_obstacles
 from sdc.sim.surface import patches
 from sdc.sim.track import Track
 
 WINDOW = 8  # segments searched each side of a car's last one, as Track.project_many
+LAYOUTS = 64  # obstacle layouts drawn per track; each car drives one of them per episode
+NO_DISC = (1e6, 1e6, 0.0)  # padding: an obstacle nowhere near anything
 
 
 class Tracks(NamedTuple):
@@ -30,9 +33,10 @@ class Tracks(NamedTuple):
     heading: jax.Array  # (T, P)
     length: jax.Array  # (T,)
     patches: jax.Array  # (T, K, 4) x, y, radius, grip; padding has grip 1
+    discs: jax.Array  # (T, LAYOUTS, D, 3) obstacle layouts: x, y, radius; padding is NO_DISC
 
 
-def stack_tracks(tracks: list[Track], env: EnvSettings) -> tuple[Tracks, float]:
+def stack_tracks(tracks: list[Track], env: EnvSettings, seed: int = 0) -> tuple[Tracks, float]:
     """The tracks as one `Tracks`, and their shared grid resolution."""
     if any(not t.closed for t in tracks):
         raise SettingsError("the JAX env drives closed tracks only")
@@ -51,6 +55,19 @@ def stack_tracks(tracks: list[Track], env: EnvSettings) -> tuple[Tracks, float]:
         return out
 
     no_patch = np.array([0.0, 0.0, 1.0, 1.0])
+    o = env.obstacles
+    rng = np.random.default_rng(seed)
+    layouts = [
+        [lay_obstacles(t, round(o.per_10m * t.length / 10), o.radius, rng) for _ in range(LAYOUTS)]
+        if o.per_10m > 0
+        else [np.zeros((0, 3))]
+        for t in tracks
+    ]
+    d = max(1, *(len(a) for bank in layouts for a in bank))
+    discs = np.full((len(tracks), len(layouts[0]), d, 3), NO_DISC)
+    for i, bank in enumerate(layouts):
+        for j, a in enumerate(bank):
+            discs[i, j, : len(a)] = a
     return (
         Tracks(
             sdf=jnp.asarray(np.stack([pad(t.sdf, (rows, cols)) for t in tracks])),
@@ -65,6 +82,7 @@ def stack_tracks(tracks: list[Track], env: EnvSettings) -> tuple[Tracks, float]:
             patches=jnp.asarray(
                 np.stack([np.vstack([p, np.tile(no_patch, (k - len(p), 1))]) for p in found])
             ),
+            discs=jnp.asarray(discs),
         ),
         res.pop(),
     )
@@ -87,6 +105,17 @@ def sdf_at(tr: Tracks, res: float, t: jax.Array, x: jax.Array, y: jax.Array) -> 
         + d[t, y0 + 1, x0 + 1] * fx * fy
     )
     return jnp.where(off, -res, value)
+
+
+def world_at(
+    tr: Tracks, res: float, t: jax.Array, x: jax.Array, y: jax.Array, discs: jax.Array
+) -> jax.Array:
+    """`field.world_at`: `sdf_at` with each car's obstacles (cars, D, 3) as walls of their own;
+    points (cars, ...)."""
+    d = sdf_at(tr, res, t, x, y)
+    o = discs.reshape(discs.shape[:1] + (1,) * (x.ndim - 1) + discs.shape[1:])
+    e = jnp.hypot(x[..., None] - o[..., 0], y[..., None] - o[..., 1]) - o[..., 2]
+    return jnp.minimum(d, e.min(axis=-1))
 
 
 def project(

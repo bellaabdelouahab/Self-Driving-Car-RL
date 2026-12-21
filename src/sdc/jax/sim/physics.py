@@ -44,6 +44,7 @@ class Cars(NamedTuple):
     gain: jax.Array  # (cars, 2) steering, throttle
     hidden: jax.Array  # (cars, obs_size) bool
     grip: jax.Array  # tyre friction factor, drawn per episode (`RandomiseSettings.grip`)
+    discs: jax.Array  # (cars, D, 3) the obstacles of the car's episode, as `Tracks.discs`
 
 
 def _free_speed(top: jax.Array, max_accel: jax.Array, drag: jax.Array) -> jax.Array:
