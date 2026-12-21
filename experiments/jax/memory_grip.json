@@ -231,6 +231,7 @@
     "belief": 16,
     "sequence": 80,
     "burn_in": 40,
-    "guess_weight": 1.0
+    "guess_weight": 1.0,
+    "stretches": 32
   }
 }

@@ -33,11 +33,14 @@ class MemorySettings(Settings):
     # rest are learnt from. It learns to look back about as far as a stretch is long
     sequence: int = 80
     burn_in: int = 40
+    # stretches per update, each from a random car and time. Steps within one are much alike,
+    # so too few make a noisy update (a batch of 256 single steps was only 6 stretches)
+    stretches: int = 64
     guess_weight: float = 1.0  # of the guess loss, next to the critics'
 
     def validate(self) -> None:
-        if min(self.units, self.belief) < 1:
-            raise SettingsError("memory: units and belief must be positive")
+        if min(self.units, self.belief, self.stretches) < 1:
+            raise SettingsError("memory: units, belief and stretches must be positive")
         if not 0 <= self.burn_in < self.sequence:
             raise SettingsError("memory: burn_in must be in [0, sequence)")
         if self.guess_weight < 0:

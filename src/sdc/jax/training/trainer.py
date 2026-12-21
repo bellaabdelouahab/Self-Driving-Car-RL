@@ -315,7 +315,7 @@ class JaxTrainer:
             assert m is not None
             state, key = state_key
             key, k1, k2, k3, k4, k5 = jax.random.split(key, 6)
-            count = batch // (m.sequence - m.burn_in) or 1
+            count = m.stretches
             rows_held, filled = capacity // n, carry["size"] // n
             # the oldest step still held; a stretch never runs past the newest
             oldest = jnp.where(carry["size"] >= capacity, carry["next"] // n, 0)

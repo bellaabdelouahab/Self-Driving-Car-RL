@@ -87,7 +87,7 @@ def test_trains_a_driver_with_memory_the_app_can_drive(tmp_path) -> None:
         eval_seconds=2.0,
         jax=s.jax.replace(cars=16, steps_per_call=4),
         sac=s.sac.replace(batch_size=64, replay_size=4_000, learning_starts=500),
-        memory=MemorySettings(units=16, belief=4, sequence=12, burn_in=4),
+        memory=MemorySettings(units=16, belief=4, sequence=12, burn_in=4, stretches=8),
     )
     JaxTrainer(tmp_path / "run", s).run()
     best = tmp_path / "run" / "best.keras"
