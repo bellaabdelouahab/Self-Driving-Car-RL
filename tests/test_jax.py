@@ -212,6 +212,23 @@ def test_contexts_match_the_numpy_env(drift: bool) -> None:
     assert np.asarray(env.contexts(jnp.asarray(base))) == pytest.approx(np.asarray(env.context))
 
 
+def test_a_car_knows_its_random_grip_as_the_numpy_env_tells_it() -> None:
+    from sdc.sim.env import Tuning
+
+    s = EnvSettings(cars=6, drift=True, randomise=RandomiseSettings(grip=(0.5, 1.3)))
+    track = TrackPool(1, seed=3).tracks[0]
+    car = Car.builtin("drifter")
+    ref = BatchedEnv(car, track, s, seed=1)
+    ref.reset()
+    env = JaxEnv(car, [track], s, 6)
+    weights = jnp.asarray(np.tile(s.rewards.vector(), (6, 1)), jnp.float32)
+    grip = jnp.asarray(ref.car_factors[:, 1], jnp.float32)
+    assert np.asarray(env.contexts(weights, grip)) == pytest.approx(ref.context, abs=1e-6)
+    before = ref.context[:, 3].copy()
+    ref.tune(Tuning(grip=0.7))  # changing the tyres in the app tells the driver too
+    assert ref.context[:, 3] == pytest.approx(0.7 * (before + 1) - 1)
+
+
 def test_relabel_matches_the_numpy_one() -> None:
     from sdc.agents.base import relabel as numpy_relabel
     from sdc.jax.training import generalist

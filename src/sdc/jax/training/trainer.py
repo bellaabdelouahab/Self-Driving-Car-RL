@@ -44,8 +44,8 @@ log = logging.getLogger(__name__)
 
 
 class Replay:
-    """Ring buffer on the device. Each row keeps the reward weights it was driven with, from
-    which `JaxEnv.contexts` rebuilds its context (the rest of it is the same for every car)."""
+    """Ring buffer on the device. Each row keeps the reward weights and tyre grip it was driven
+    with, from which `JaxEnv.contexts` rebuilds its context."""
 
     @staticmethod
     def empty(capacity: int, obs: int) -> dict[str, jax.Array]:
@@ -55,6 +55,7 @@ class Replay:
             "action": jnp.zeros((capacity, 3), jnp.float32),
             "terms": jnp.zeros((capacity, len(rewards.TERMS)), jnp.float32),
             "weights": jnp.zeros((capacity, len(rewards.TERMS)), jnp.float32),
+            "grip": jnp.ones(capacity, jnp.float32),
             "terminated": jnp.zeros(capacity, jnp.float32),
         }
 
@@ -112,6 +113,7 @@ class JaxTrainer:
         self.transitions = self.updates = self.episodes = 0
         self.best = -np.inf
         self.next_eval, self.next_checkpoint = s.eval_every, s.checkpoint_every
+        self.safest = (-float("inf"), 0.0)
         self.next_log = s.log_every
         key = jax.random.key(s.seed)
         cars, obs = env.reset(key)
@@ -172,7 +174,8 @@ class JaxTrainer:
             key, k1, k2, k3, k4 = jax.random.split(carry["key"], 5)
             obs = carry["obs"]
             weights = carry.get("weights", base)
-            x = jnp.concatenate([obs, env.contexts(weights)], axis=1)
+            grip = carry["cars"].grip
+            x = jnp.concatenate([obs, env.contexts(weights, grip)], axis=1)
             ready = carry["size"] >= ready_at
             a = jnp.where(
                 ready,
@@ -192,6 +195,7 @@ class JaxTrainer:
                 "action": replay["action"].at[rows].set(a),
                 "terms": replay["terms"].at[rows].set(out.terms.astype(jnp.float32)),
                 "weights": replay["weights"].at[rows].set(weights),
+                "grip": replay["grip"].at[rows].set(grip),
                 "terminated": replay["terminated"].at[rows].set(out.terminated),
             }
             ret = carry["ret"] + generalist.combine(out.terms, weights)
@@ -233,7 +237,9 @@ class JaxTrainer:
             fresh = relabelling & (jax.random.uniform(k3, (batch,)) < g.relabel_share)
             drawn = generalist.sample_weights(g, s.sac.gamma, k4, batch)
             new = jnp.where(fresh[:, None], drawn, jnp.nan)
-            reward, ctx = generalist.relabel(env.contexts(r["weights"][i]), r["terms"][i], new)
+            reward, ctx = generalist.relabel(
+                env.contexts(r["weights"][i], r["grip"][i]), r["terms"][i], new
+            )
             b = Batch(
                 jnp.concatenate([r["obs"][i], ctx], axis=1),
                 r["action"][i],
@@ -325,6 +331,11 @@ class JaxTrainer:
         if result.laps > self.best:
             self.best = result.laps
             self.player.save_policy(self.folder / "best.keras")
+        # the fewest crashes, laps breaking ties: the driver to pick when crashing matters most
+        safety = (-result.crash_rate, result.laps)
+        if safety > self.safest:
+            self.safest = safety
+            self.player.save_policy(self.folder / "safest.keras")
         # a generalist is scored at the run's own weights, like the Keras trainer's
         if self.curriculum is not None and self.curriculum.advance(result.laps):
             self.curriculum.stage = generalist.jax_stage(self.curriculum.stage)
@@ -352,6 +363,7 @@ class JaxTrainer:
             "updates": self.updates,
             "episodes": self.episodes,
             "best": self.best,
+            "safest": list(self.safest),
             "next_eval": self.next_eval,
             "next_checkpoint": self.next_checkpoint,
             "next_log": self.next_log,
@@ -376,6 +388,7 @@ class JaxTrainer:
         counters = json.loads((folder / "trainer.json").read_text())
         for k, v in counters.items():
             setattr(self, k, v)
+        self.safest = (float(self.safest[0]), float(self.safest[1]))
         log.info("resumed %s at %d transitions", self.folder, self.transitions)
 
     @staticmethod

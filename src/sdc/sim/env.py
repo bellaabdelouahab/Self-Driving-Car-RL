@@ -291,7 +291,7 @@ class BatchedEnv:
             p = self.params
             car[:, 2] = p.mass * self.car_factors[:, 0] / REF_MASS - 1
             if self.settings.observation == "sim":
-                car[:, 3] = p.mu * self.car_factors[:, 1] - 1
+                car[:, 3] = p.mu * self.car_factors[:, 1] * self.tuning.grip - 1
         return np.hstack([car, drift, w]).astype(np.float32)
 
     @property
