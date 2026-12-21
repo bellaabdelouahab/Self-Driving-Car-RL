@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sdc"
-version = "2.0.0"
+version = "2.1.0"
 description = "2D self-driving car simulator with reinforcement learning, built on robotics conventions."
 readme = "README.md"
 license = { file = "LICENSE" }

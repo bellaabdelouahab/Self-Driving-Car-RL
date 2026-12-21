@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2.1.0 (2026-12-22)
+
+- A third built-in driver, steady: it has a memory (an LSTM beside the driver network) and feels its tyre grip from how the car responds. Slower, but it hardly ever crashes down to 60% grip.
+- Obstacles always leave the car a way through.
+- Training: drivers with memory, random tyre grip and obstacles on the GPU; the safest policy is saved beside the fastest.
 
 - A second built-in driver, the all-rounder: it copes when the car changes under it.
 - A Car panel changes tyre grip, brakes, motor power, steering pull and drifting while the car drives.
