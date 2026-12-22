@@ -45,7 +45,7 @@ experiments so they don't mix with the user's own runs.
 
 ## Current work: a version to show people (2026-12-22)
 
-Branch `demo/polish`: the best model so far (`scenarios_control`, 8.40 laps at 7.5M of 20M,
+Branch `demo/polish`: the best model so far (`scenarios_control`, 8.40 laps per 2-minute test at 7.5M of 20M,
 trained with scenarios switched off) ships as the built-in run `racer`
 (`src/sdc/assets/drivers`), copied into the library on first use; `sdc demo` watches it.
 The README is written for people trying the project. In progress on their own branches:

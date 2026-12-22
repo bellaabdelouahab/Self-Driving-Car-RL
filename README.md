@@ -27,17 +27,16 @@ uv run sdc view        # the full app: watch, drive, teach a new driver, build t
 
 ## How good is it
 
-Laps in 60 seconds on four test tracks the drivers never trained on:
+Laps in a 2-minute test drive on four tracks the drivers never trained on:
 
 | Driver | Laps |
 |---|---|
-| Double DQN | 3.6 |
-| SAC, drift reward | 4.7 |
+| SAC on the GPU, drift reward | 7.0 |
 | SAC on the GPU, race reward | 7.9 |
-| **Built-in racer** (SAC, 20M transitions on Kaggle) | **8.40** |
+| **Built-in racer** (SAC, 20M practice steps on Kaggle) | **8.40** |
 | Following the centre line at full grip, every corner at its limit | ~8.2 |
 
-Scores are each run's best evaluation. The racer beats the centre-line estimate, so it cuts corners on a racing line rather than following the middle of the road.
+Scores are each run's best test. The racer beats the centre-line estimate, so it cuts corners on a racing line rather than following the middle of the road.
 
 ## How it works
 
