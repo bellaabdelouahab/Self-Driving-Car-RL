@@ -7,7 +7,7 @@ from sdc.drivers.sac import SACSettings
 from sdc.simulator.settings import EnvSettings
 from sdc.training import kaggle_worker as worker
 from sdc.training.library import import_run
-from sdc.training.trainer import TrainSettings
+from sdc.training.settings import TrainSettings
 
 
 def test_the_worker_leaves_a_run_the_app_imports(tmp_path, monkeypatch):

@@ -11,7 +11,7 @@ from sdc.paths import data_dir
 THEME_NAMES = ("circuit", "street", "rally", "night")
 
 if TYPE_CHECKING:
-    from sdc.training.trainer import TrainSettings
+    from sdc.training.settings import TrainSettings
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -72,7 +72,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def train(run: str, transitions: int | None, settings_file: str | None) -> None:
     from sdc.paths import runs_dir
-    from sdc.training.trainer import Trainer, TrainSettings
+    from sdc.training.settings import TrainSettings
+    from sdc.training.trainer import Trainer
 
     folder = runs_dir() / run
     settings = None
@@ -82,9 +83,9 @@ def train(run: str, transitions: int | None, settings_file: str | None) -> None:
             settings = settings.replace(transitions=transitions)
     chosen = settings or TrainSettings.load(folder / "settings.json")
     if chosen.jax is not None:
-        from sdc.gpu.trainer import JaxTrainer
+        from sdc.gpu.trainer import GpuTrainer
 
-        jax_trainer = JaxTrainer(folder, settings)
+        jax_trainer = GpuTrainer(folder, settings)
         print(f"training {run} in {folder} with JAX on {jax_device()}")
         try:
             jax_trainer.run()
@@ -112,7 +113,7 @@ def jax_device() -> str:
 def run_settings(run: str | None) -> TrainSettings | None:
     """A run's settings, so its policy drives the car and physics it learned with."""
     from sdc.paths import runs_dir
-    from sdc.training.trainer import TrainSettings
+    from sdc.training.settings import TrainSettings
 
     saved = runs_dir() / run / "settings.json" if run else None
     return TrainSettings.load(saved) if saved is not None and saved.exists() else None
@@ -265,7 +266,7 @@ def bench_updates(obs_size: int, context_size: int, seconds: float) -> None:
         return rng.standard_normal((n, *shape)).astype(np.float32)
 
     stop = np.zeros(n, bool)
-    agent.add(
+    agent.remember(
         Transitions(
             rand(obs_size),
             rand(context_size),
@@ -280,10 +281,10 @@ def bench_updates(obs_size: int, context_size: int, seconds: float) -> None:
     device = "GPU" if tf.config.list_physical_devices("GPU") else "CPU"
     # the trainer asks for a few steps per env step; a bigger chunk shows the call overhead
     for steps in (4, 32):
-        agent.update(keep, steps)  # compile
+        agent.learn(keep, steps)  # compile
         updates, start = 0, time.perf_counter()
         while (elapsed := time.perf_counter() - start) < seconds:
-            agent.update(keep, steps)
+            agent.learn(keep, steps)
             updates += steps
         print(
             f"SAC updates on the {device}, {steps} per call: {updates / elapsed:,.0f}/s, enough "
@@ -313,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
 
         from sdc.app.window import watch
         from sdc.paths import runs_dir
-        from sdc.training.trainer import TrainSettings
+        from sdc.training.settings import TrainSettings
 
         policy = runs_dir() / args.run / "best.keras" if args.run else None
         shot = Path(args.screenshot) if args.screenshot else None

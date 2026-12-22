@@ -16,7 +16,8 @@ from sdc.training.library import (
     load_episodes,
     read_run,
 )
-from sdc.training.trainer import Trainer, TrainSettings
+from sdc.training.settings import TrainSettings
+from sdc.training.trainer import Trainer
 
 
 @pytest.fixture(scope="module")
@@ -174,4 +175,4 @@ def test_the_builtin_drivers_install_once_and_drive(tmp_path, name, laps):
         tmp_path / name / "best.keras", env.obs_size, env.context_size, settings.sac
     )
     obs = env.reset()
-    assert player.act(obs, env.context, deterministic=True).shape == (2, 3)
+    assert player.choose_action(obs, env.context, deterministic=True).shape == (2, 3)

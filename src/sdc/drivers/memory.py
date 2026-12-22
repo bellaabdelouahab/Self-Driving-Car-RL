@@ -98,7 +98,7 @@ class Remembering:
         self.h[every] = 0.0
         self.c[every] = 0.0
 
-    def remember(self, obs: np.ndarray, context: np.ndarray) -> np.ndarray:
+    def feel(self, obs: np.ndarray, context: np.ndarray) -> np.ndarray:
         """Take in one step of every car; what the driver is told about it."""
         if len(self.h) != len(obs):
             self.h = np.zeros((len(obs), self.units))
@@ -114,12 +114,16 @@ class Remembering:
             return np.tanh(self.h @ self.p["belief_w"] + self.p["belief_b"])
         return self.guesses
 
-    def act(self, obs: np.ndarray, context: np.ndarray, deterministic: bool = False) -> Any:
-        told = self.remember(obs, context).astype(np.float32)
-        return self.driver.act(np.hstack([obs, told]), context, deterministic=deterministic)
+    def choose_action(
+        self, obs: np.ndarray, context: np.ndarray, deterministic: bool = False
+    ) -> Any:
+        told = self.feel(obs, context).astype(np.float32)
+        return self.driver.choose_action(
+            np.hstack([obs, told]), context, deterministic=deterministic
+        )
 
-    def env_actions(self, action: Any) -> np.ndarray:
-        return self.driver.env_actions(action)
+    def to_controls(self, action: Any) -> np.ndarray:
+        return self.driver.to_controls(action)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.driver, name)

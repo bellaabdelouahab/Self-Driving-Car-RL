@@ -201,4 +201,4 @@ def test_tuning_the_car_while_it_drives(car, straight):
     pulled.tune(Tuning(pull=0.3))
     assert run_for(pulled, 40).y[0] > 0.05  # drifts to the left with the wheel held straight
     weak.reset()
-    assert weak.tuning == Tuning(power=0.5)  # it stays through a restart
+    assert weak.condition.tuning == Tuning(power=0.5)  # it stays through a restart

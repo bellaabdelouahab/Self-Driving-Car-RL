@@ -1,14 +1,13 @@
-"""Double DQN (van Hasselt, Guez & Silver, 2015), everything in one file.
+"""DDQN: a driver that picks one of 30 actions, the one it expects the most reward from.
 
-Settings, replay buffer, network, acting and the update step. The paper's target (eq. 4):
+A network looks at what the car sees and gives every action a score: the reward it expects
+from now on if it takes that action. It learns by comparing each score with what happened:
 
-    y = r + γ · Q_target(s', argmax_a Q_online(s', a))      and y = r when s' is terminal
+    score = reward + gamma x (score of the best next action)      or just reward after a crash
 
-The online network picks the next action and the target network scores it, which removes
-most of DQN's overestimation. `n_step` > 1 gives the n-step version used by Rainbow (Hessel
-et al., 2017): r becomes the discounted sum of the next n rewards and γ becomes γⁿ. It's off by
-default: without a correction it also credits the exploration's random actions, and in our
-runs it learned slower than the plain target.
+"Double" because two networks share that job: `online` picks the best next action and
+`target`, an older copy, scores it. One network doing both would believe its own lucky guesses.
+From van Hasselt, Guez and Silver, 2015 (equation 4).
 """
 
 from __future__ import annotations
@@ -27,9 +26,9 @@ import numpy as np
 import tensorflow as tf
 
 from sdc.drivers.base import Transitions, WeightSampler, relabel
-from sdc.drivers.networks import fit, load_model_weights, load_weights, mlp, widen_columns
+from sdc.drivers.networks import fit, load_model_weights, load_weights, mlp
+from sdc.drivers.replay import Replay
 from sdc.settings import Migrations, Settings, SettingsError
-from sdc.simulator import rewards
 
 
 def _keep_old_learning(values: dict[str, Any]) -> dict[str, Any]:
@@ -53,7 +52,7 @@ class DDQNSettings(Settings):
     # rewards are divided by the total weight, so a step of good driving is worth ~0.015 and
     # the values of the 30 actions differ by far less than the network's noise; scaling them
     # up for learning keeps the greedy action from flipping with every update
-    reward_scale: float = 10.0  # x30 was no better (docs/HANDOFF.md)
+    reward_scale: float = 10.0  # x30 was no better
     # acting, evaluation and saved policies use an exponential moving average of the online
     # weights when > 0 (per update; 0.999 ~ the last 1,000 updates). The target net still copies
     # the online one, so this smooths the policy's churn without slowing learning.
@@ -80,57 +79,6 @@ class DDQNSettings(Settings):
             raise SettingsError("replay_ratio and target_update must be positive")
         if not 0 <= self.epsilon_end <= self.epsilon_start <= 1:
             raise SettingsError("need 0 <= epsilon_end <= epsilon_start <= 1")
-
-
-class Replay:
-    """Fixed-size ring buffer of transitions, rewards kept as separate terms."""
-
-    def __init__(self, capacity: int, obs_size: int, context_size: int) -> None:
-        self.capacity = capacity
-        self.size = 0
-        self.next = 0
-        self.obs = np.zeros((capacity, obs_size), np.float32)
-        self.next_obs = np.zeros((capacity, obs_size), np.float32)
-        self.context = np.zeros((capacity, context_size), np.float32)
-        self.action = np.zeros(capacity, np.int32)
-        self.terms = np.zeros((capacity, len(rewards.TERMS)), np.float32)
-        self.terminated = np.zeros(capacity, np.float32)
-        self.discount = np.zeros(capacity, np.float32)  # γ^steps, steps <= n
-
-    def add(self, batch: Transitions, discount: np.ndarray) -> None:
-        rows = (self.next + np.arange(len(batch.action))) % self.capacity
-        self.obs[rows] = batch.obs
-        self.next_obs[rows] = batch.next_obs
-        self.context[rows] = batch.context
-        self.action[rows] = batch.action
-        self.terms[rows] = batch.terms
-        self.terminated[rows] = batch.terminated
-        self.discount[rows] = discount
-        self.next = int(rows[-1] + 1) % self.capacity
-        self.size = min(self.size + len(rows), self.capacity)
-
-    def sample(self, rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
-        i = rng.integers(self.size, size=n)
-        return {name: getattr(self, name)[i] for name in self._fields}
-
-    _fields = ("obs", "next_obs", "context", "action", "terms", "terminated", "discount")
-
-    def save(self, path: Path) -> None:
-        # stored oldest first, so loading into a different capacity keeps the newest.
-        # Uncompressed: compressing a big buffer took minutes, which made stopping hang.
-        if self.size < self.capacity:  # not wrapped yet: views, no copy
-            arrays = {f: getattr(self, f)[: self.size] for f in self._fields}
-        else:
-            arrays = {f: np.roll(getattr(self, f), -self.next, axis=0) for f in self._fields}
-        np.savez(path, **arrays)
-
-    def load(self, path: Path) -> None:
-        with np.load(path) as data:
-            n = min(len(data["action"]), self.capacity)
-            for f in self._fields:  # older runs: a narrower context, fewer reward terms
-                target = getattr(self, f)
-                target[:n] = widen_columns(data[f][-n:], target.shape[-1])
-        self.size, self.next = n, n % self.capacity
 
 
 class NStep:
@@ -166,10 +114,6 @@ class NStep:
         return out, (self.gamma**steps).astype(np.float32)
 
 
-def q_network(inputs: int, actions: int, hidden: tuple[int, ...]) -> keras.Model:
-    return mlp(inputs, actions, hidden)
-
-
 class DDQN:
     STATS: tuple[str, ...] = ("loss", "q")
 
@@ -187,13 +131,13 @@ class DDQN:
         keras.utils.set_random_seed(seed)
         self.obs_size, self.context_size = obs_size, context_size
         inputs = obs_size + context_size
-        self.online = q_network(inputs, actions, s.hidden)
-        self.target = q_network(inputs, actions, s.hidden)
+        self.online = mlp(inputs, actions, s.hidden)
+        self.target = mlp(inputs, actions, s.hidden)
         self.target.set_weights(self.online.get_weights())
         # the net that acts: the online one, or its moving average
         self.policy = self.online
         if s.average_decay > 0:
-            self.policy = q_network(inputs, actions, s.hidden)
+            self.policy = mlp(inputs, actions, s.hidden)
             self.policy.set_weights(self.online.get_weights())
         self.optimizer = keras.optimizers.Adam(s.learning_rate, global_clipnorm=s.grad_clip)
         self.optimizer.build(self.online.trainable_variables)
@@ -213,7 +157,9 @@ class DDQN:
         done = min(self.transitions / s.epsilon_transitions, 1.0)
         return s.epsilon_start + (s.epsilon_end - s.epsilon_start) * done
 
-    def act(self, obs: np.ndarray, context: np.ndarray, deterministic: bool = False) -> Any:
+    def choose_action(
+        self, obs: np.ndarray, context: np.ndarray, deterministic: bool = False
+    ) -> Any:
         # a policy trained before reward terms were added sees just the context it knew
         x = np.hstack([obs, context[:, : self.context_size]])
         q = self._q(tf.constant(x, tf.float32)).numpy()
@@ -222,19 +168,19 @@ class DDQN:
         explore = self.rng.random(len(greedy)) < eps
         return np.where(explore, self.rng.integers(self.actions, size=len(greedy)), greedy)
 
-    def env_actions(self, action: np.ndarray) -> np.ndarray:
+    def to_controls(self, action: np.ndarray) -> np.ndarray:
         from sdc.simulator.env import DISCRETE_ACTIONS
 
         return DISCRETE_ACTIONS[action]
 
-    def add(self, batch: Transitions) -> None:
+    def remember(self, batch: Transitions) -> None:
         """Add one step of every car, in the same car order each time."""
         self.transitions += len(batch.action)
         joined = self.n_step.push(batch)
         if joined is not None:
             self.replay.add(*joined)
 
-    def add_demos(self, batch: Transitions) -> None:
+    def remember_demos(self, batch: Transitions) -> None:
         """Recorded drives, straight into replay as single steps. They aren't experience this
         run collected, so the transition budget and the exploration schedule ignore them."""
         discount = np.full(len(batch.action), self.settings.gamma, np.float32)
@@ -243,7 +189,7 @@ class DDQN:
     def ready(self) -> bool:
         return self.replay.size >= max(self.settings.learning_starts, self.settings.batch_size)
 
-    def update(self, weights: WeightSampler, steps: int = 1) -> dict[str, float]:
+    def learn(self, weights: WeightSampler, steps: int = 1) -> dict[str, float]:
         """`steps` gradient steps, run in one graph call: calling TensorFlow once per step cost
         more than the steps themselves. Mean loss and Q over the steps."""
         s = self.settings
