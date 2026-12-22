@@ -49,6 +49,23 @@ def test_obstacles_are_walls_the_track_never_had():
     assert (blocked < 1.5).all() and (blocked < clear).all()
 
 
+def test_obstacles_always_leave_the_car_a_way_through():
+    rng = np.random.default_rng(1)
+    for track in TrackPool(4, seed=10000).tracks:
+        for _ in range(10):
+            d = lay_obstacles(track, round(track.length / 10), (0.15, 0.35), rng)
+            assert len(d) == round(track.length / 10)  # spacing them out costs none
+            # never two closer than a slalom the car takes comfortably
+            apart = np.hypot(d[:, None, 0] - d[None, :, 0], d[:, None, 1] - d[None, :, 1])
+            edges = apart - d[:, None, 2] - d[None, :, 2] + np.eye(len(d)) * 99
+            assert edges.min() >= 1.5
+            # and beside each one, 0.9 m of road: the car's 0.5 m and 20 cm each side
+            for x, y, r in d:
+                p = track.project(np.array([x, y]))
+                half = float(np.interp(p.s, track._s[: len(track.width)], track.width)) / 2
+                assert half + abs(p.lateral) - r >= 0.89  # within a cm, on curves
+
+
 def test_training_meets_new_layouts_and_never_starts_on_one():
     o = ObstacleSettings(per_10m=1.0, every_seconds=1.0)
     env = BatchedEnv(
