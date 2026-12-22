@@ -1,31 +1,22 @@
-"""The bottom menu: a row of modes, each opening its panel above it.
+"""The bar along the bottom. From left to right it reads like a sentence: this driver, in this
+car, on this track: watch it, drive yourself, or train a new one.
 
-One panel is open at a time. Number keys 1..n toggle the panels (they're not shown: the bar is
-for people who click), H the help panel; Esc or a click outside closes the open one. It's an
-input layer (see app/clicks.py) and doesn't import pyglet's window, so it
-can be tested without a display.
+Each button opens its panel above the bar, one at a time. The first three show what is picked.
+Number keys 1..n open the panels too, H the help; Esc or a click outside closes the open one.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from functools import partial
 from typing import Any
 
-from sdc.app.widgets import (
-    GAP,
-    PAD,
-    ROW,
-    Box,
-    Panel,
-    Rect,
-    TabButton,
-    Widget,
-)
+from sdc.app.layout import Box, Panel
+from sdc.app.widgets import GAP, PAD, ROW, PickButton, Rect, TabButton, Widget
 
 KEY_1, KEY_H, KEY_ESCAPE = 0x31, 0x68, 0xFF1B  # pyglet.window.key._1, H and ESCAPE
 PANEL_MIN_WIDTH = 300  # points
+APART = 28  # points
 
 
 @dataclass
@@ -38,6 +29,9 @@ class Tab:
     right: bool = False  # sits at the right end of the bar, apart from the modes
     icon: str = ""  # see app/icons.py
     icon_only: bool = False  # the bar shows just the icon
+    picked: Callable[[], str] | None = None  # what is picked here, shown in the bar
+    on_open: Callable[[], None] | None = None  # when its button is clicked, before it opens
+    current: Callable[[], bool] | None = None  # whether this is what we're doing now
 
 
 class Bar(Widget):
@@ -57,12 +51,17 @@ class Bar(Widget):
     def place(self, x: float, y: float, w: float, h: float, ui: float) -> None:
         super().place(x, y, w, h, ui)
         left, right = x, x + w
+        was_pick = False
         for button, on_right in zip(self.buttons, self.right, strict=True):
             bw = button.measure(ui)[0]
             if on_right:
                 right -= bw
                 button.place(right, y, bw, h, ui)
             else:
+                is_pick = isinstance(button, PickButton)
+                if was_pick and not is_pick:  # some room between picking and doing
+                    left += APART * ui
+                was_pick = is_pick
                 button.place(left, y, bw, h, ui)
                 left += bw
 
@@ -78,10 +77,7 @@ class Bar(Widget):
 class BottomMenu:
     def __init__(self, tabs: list[Tab]) -> None:
         self.tabs = tabs
-        self.buttons = [
-            TabButton("" if t.icon_only else t.name, partial(self.toggle, i), t.icon)
-            for i, t in enumerate(tabs)
-        ]
+        self.buttons = [self._button(i, t) for i, t in enumerate(tabs)]
         self.strip = Bar(self.buttons, [t.right for t in tabs])
         self.bar = Box(self.strip)
         self.panels = [
@@ -98,6 +94,19 @@ class BottomMenu:
         self.pinned: Callable[[], bool] = lambda: False
         self.batch: Any = None
         self.group: Any = None
+
+    def _button(self, i: int, tab: Tab) -> TabButton:
+        def click() -> None:
+            if tab.on_open is not None and self.open != i:
+                tab.on_open()  # it opens the panel itself if it can
+            else:
+                self.toggle(i)
+
+        if tab.picked is not None:
+            button = PickButton(tab.name, click, tab.icon)
+            button.set_value(tab.picked())
+            return button
+        return TabButton("" if tab.icon_only else tab.name, click, tab.icon)
 
     @property
     def panel(self) -> Panel | None:
@@ -168,14 +177,28 @@ class BottomMenu:
             self.panel.delete()
 
     def update(self) -> None:
+        self._update_bar()
         if self.open is not None and (update := self.tabs[self.open].update) is not None:
             update()
+
+    def _update_bar(self) -> None:
+        moved = False
+        for tab, button in zip(self.tabs, self.buttons, strict=True):
+            if tab.picked is not None and isinstance(button, PickButton):
+                moved |= button.set_value(tab.picked())
+            if tab.current is not None and button.current != tab.current():
+                button.current = tab.current()
+                button.refresh()
+        if moved and self.bar.built:  # a longer name moves the buttons after it
+            self.layout(*self.size, self.ui)
+            for button in self.buttons:
+                button.refresh()
 
     # --- input layer ---
 
     def on_key_press(self, symbol: int, modifiers: int) -> bool:
         if KEY_1 <= symbol < KEY_1 + len(self.tabs):
-            self.toggle(symbol - KEY_1)
+            self.buttons[symbol - KEY_1].press(0, 0)
             return True
         if symbol == KEY_H and "Help" in [t.name for t in self.tabs]:
             self.toggle(self.index("Help"))

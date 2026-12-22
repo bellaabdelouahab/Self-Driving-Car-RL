@@ -40,7 +40,7 @@ def forced(car, track, kind: int, at: int = 0, **values) -> BatchedEnv:
     env.condition.fault_at[:] = NEVER
     env.condition.fault_at[:, kind] = at
     for name, value in values.items():
-        getattr(env, name)[:] = value
+        getattr(env.condition, name)[:] = value
     return env
 
 
