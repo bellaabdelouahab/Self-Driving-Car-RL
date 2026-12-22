@@ -155,14 +155,14 @@ def test_evaluation_drives_can_outlast_training_episodes(tmp_path, monkeypatch):
         TrainSettings(eval_seconds=0.0).validate()
 
 
-@pytest.mark.parametrize("name, laps", [("racer", 8), ("all-rounder", 6.5)])
+@pytest.mark.parametrize("name, laps", [("racer", 8), ("all-rounder", 6.5), ("steady", 5.5)])
 def test_the_builtin_drivers_install_once_and_drive(tmp_path, name, laps):
     from sdc.agents.policy import load_player
     from sdc.sim.car import Car
     from sdc.sim.env import BatchedEnv
     from sdc.sim.track_gen import TrackPool
 
-    assert install_builtin(tmp_path) == ["all-rounder", "racer"]
+    assert install_builtin(tmp_path) == ["all-rounder", "racer", "steady"]
     assert install_builtin(tmp_path) == []
     info = read_run(tmp_path / name)
     assert info.recorded() and info.best is not None and info.best["laps"] > laps
