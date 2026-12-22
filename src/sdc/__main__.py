@@ -30,7 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     view.add_argument("--screenshot", help="save a frame (or a clip, for .gif) and quit")
     view.add_argument("--after", type=float, default=5.0, help="seconds to run before saving")
     view.add_argument("--follow", action="store_true", help="start following the first car")
-    view.add_argument("--train-settings", help="settings file for Train > Start training")
+    view.add_argument("--train-settings", help="settings file for Teach > Start training")
     demo = commands.add_parser("demo", help="watch the built-in racer drive")
     demo.add_argument("--cars", type=int, default=4)
     drive = commands.add_parser("drive", help="drive a car yourself (arrows, Space)")
