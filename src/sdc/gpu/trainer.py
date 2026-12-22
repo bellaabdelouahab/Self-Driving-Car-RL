@@ -35,7 +35,8 @@ from sdc.gpu.sac import SAC, Batch, State, from_keras, keras_weights
 from sdc.settings import SettingsError
 from sdc.simulator import rewards
 from sdc.simulator.car import Car
-from sdc.simulator.env import End, motion_inputs
+from sdc.simulator.car_condition import motion_inputs
+from sdc.simulator.env import End
 from sdc.simulator.random_tracks import TrackPool
 from sdc.simulator.track import Track
 from sdc.training.goals import Curriculum

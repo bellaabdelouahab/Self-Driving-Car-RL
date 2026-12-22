@@ -6,7 +6,8 @@ import pytest
 from sdc.app.keyboard import Keys, keyboard_controls
 from sdc.settings import SettingsError
 from sdc.simulator.car import Car
-from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv, EnvSettings
+from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv
+from sdc.simulator.settings import EnvSettings
 from sdc.simulator.track import Track, TrackSpec
 from sdc.training.demos import DemoRecorder, load_demos, nearest_action
 from sdc.training.trainer import Trainer, TrainSettings

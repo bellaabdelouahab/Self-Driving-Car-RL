@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from sdc.drivers.sac import SACSettings
-from sdc.simulator.env import EnvSettings
+from sdc.simulator.settings import EnvSettings
 from sdc.training import kaggle_worker as worker
 from sdc.training.library import import_run
 from sdc.training.trainer import TrainSettings

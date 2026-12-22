@@ -12,21 +12,23 @@ from sdc.gpu.env import JaxEnv  # noqa: E402
 from sdc.gpu.physics import Cars  # noqa: E402
 from sdc.gpu.sac import SAC, keras_weights  # noqa: E402
 from sdc.simulator.car import Car  # noqa: E402
-from sdc.simulator.env import (  # noqa: E402
+from sdc.simulator.car_condition import (  # noqa: E402
     BRAKE_FAILURE,
     HIDDEN,
     NEVER,
     PULL,
     SENSITIVITY,
-    BatchedEnv,
-    DisturbanceSettings,
-    EnvSettings,
-    RandomiseSettings,
     onset_steps,
 )
+from sdc.simulator.env import BatchedEnv  # noqa: E402
 from sdc.simulator.lidar import LidarSettings  # noqa: E402
 from sdc.simulator.obstacles import ObstacleSettings  # noqa: E402
 from sdc.simulator.random_tracks import TrackPool  # noqa: E402
+from sdc.simulator.settings import (  # noqa: E402
+    DisturbanceSettings,
+    EnvSettings,
+    RandomiseSettings,
+)
 from sdc.simulator.slippery_patches import SurfaceSettings  # noqa: E402
 
 STATE = ("x", "y", "yaw", "vx", "vy", "yaw_rate", "steer", "drive", "slip_f", "slip_r", "wheel")
@@ -36,7 +38,9 @@ def as_cars(ref: BatchedEnv, slots: int = 1) -> Cars:
     st = ref.state
     discs = np.tile([1e6, 1e6, 0.0], (ref.n, slots, 1))
     discs[:, : len(ref.discs)] = ref.discs
-    past = np.stack(list(ref._past), axis=1) if ref._past else np.zeros((ref.n, 0, ref.frame_size))
+    past = np.zeros((ref.n, 0, ref.frame_size))
+    if ref.senses.past:
+        past = np.stack(list(ref.senses.past), axis=1)
     return Cars(
         *(jnp.asarray(getattr(st, f), jnp.float32) for f in STATE),
         track=jnp.zeros(ref.n, jnp.int32),
@@ -50,12 +54,12 @@ def as_cars(ref: BatchedEnv, slots: int = 1) -> Cars:
         steps=jnp.asarray(ref.steps, jnp.int32),
         scan=jnp.asarray(ref.scan, jnp.float32),
         controls=jnp.asarray(ref.last_controls, jnp.float32),
-        disturb_at=jnp.asarray(ref.disturb_at, jnp.int32),
-        pull=jnp.asarray(ref.pull, jnp.float32),
-        brake_kept=jnp.asarray(ref.brake_kept, jnp.float32),
-        gain=jnp.asarray(ref.gain, jnp.float32),
-        hidden=jnp.asarray(ref.hidden),
-        grip=jnp.asarray(ref.car_factors[:, 1], jnp.float32),
+        disturb_at=jnp.asarray(ref.condition.fault_at, jnp.int32),
+        pull=jnp.asarray(ref.condition.pull, jnp.float32),
+        brake_kept=jnp.asarray(ref.condition.brake_kept, jnp.float32),
+        gain=jnp.asarray(ref.condition.gain, jnp.float32),
+        hidden=jnp.asarray(ref.condition.hidden),
+        grip=jnp.asarray(ref.condition.factors[:, 1], jnp.float32),
         discs=jnp.asarray(discs, jnp.float32),
         past=jnp.asarray(past, jnp.float32),
     )
@@ -68,16 +72,16 @@ DISTURBED = DisturbanceSettings(
 
 def fix_disturbances(ref: BatchedEnv) -> None:
     """A fixed draw: two cars with each kind, from steps 0 to 21; later episodes draw their own."""
-    ref.disturb_at[:] = NEVER
+    ref.condition.fault_at[:] = NEVER
     for i, kind in enumerate((PULL, BRAKE_FAILURE, SENSITIVITY, HIDDEN)):
-        ref.disturb_at[2 * i : 2 * i + 2, kind] = [0, 7 * i]
-    ref.pull[:] = [0.3, -0.2] * 4
-    ref.brake_kept[:] = 0.3
-    ref.gain[:] = [[0.6, 1.4], [1.5, 0.7]] * 4
+        ref.condition.fault_at[2 * i : 2 * i + 2, kind] = [0, 7 * i]
+    ref.condition.pull[:] = [0.3, -0.2] * 4
+    ref.condition.brake_kept[:] = 0.3
+    ref.condition.gain[:] = [[0.6, 1.4], [1.5, 0.7]] * 4
     beams = ref.settings.lidar.beams
-    ref.hidden[:] = False
-    ref.hidden[6, beams : beams + 3] = True
-    ref.hidden[7, ::3] = True
+    ref.condition.hidden[:] = False
+    ref.condition.hidden[6, beams : beams + 3] = True
+    ref.condition.hidden[7, ::3] = True
 
 
 @pytest.mark.parametrize(
@@ -152,7 +156,7 @@ def test_draws_disturbances() -> None:
     assert (share >= 0.09).all() and (share <= 0.51).all()
     assert 0.35 < hidden[:, 32].mean() < 0.65 and not hidden[:, 35:].any()
     quiet, _ = JaxEnv(Car.builtin(), [track], EnvSettings(), 4).reset(jax.random.key(0))
-    assert (np.asarray(quiet.disturb_at) == NEVER).all()
+    assert (np.asarray(quiet.condition.fault_at) == NEVER).all()
 
 
 def test_actor_exports_to_keras() -> None:
@@ -223,7 +227,7 @@ def test_contexts_match_the_numpy_env(drift: bool) -> None:
 
 
 def test_a_car_knows_its_random_grip_as_the_numpy_env_tells_it() -> None:
-    from sdc.simulator.env import Tuning
+    from sdc.simulator.car_condition import Tuning
 
     s = EnvSettings(cars=6, drift=True, randomise=RandomiseSettings(grip=(0.5, 1.3)))
     track = TrackPool(1, seed=3).tracks[0]
@@ -232,7 +236,7 @@ def test_a_car_knows_its_random_grip_as_the_numpy_env_tells_it() -> None:
     ref.reset()
     env = JaxEnv(car, [track], s, 6)
     weights = jnp.asarray(np.tile(s.rewards.vector(), (6, 1)), jnp.float32)
-    grip = jnp.asarray(ref.car_factors[:, 1], jnp.float32)
+    grip = jnp.asarray(ref.condition.factors[:, 1], jnp.float32)
     assert np.asarray(env.contexts(weights, grip)) == pytest.approx(ref.context, abs=1e-6)
     before = ref.context[:, 3].copy()
     ref.tune(Tuning(grip=0.7))  # changing the tyres in the app tells the driver too
@@ -408,7 +412,7 @@ def test_obstacles_are_seen_and_hit_as_in_the_numpy_env() -> None:
     ref.state.x[:], ref.state.y[:] = ref.discs[on, 0], ref.discs[on, 1]
     from sdc.simulator.collision import clearance
 
-    want = clearance(track, np.asarray(env.samples, np.float64), ref.state, ref.discs)
+    want = clearance(track, np.asarray(env.outline, np.float64), ref.state, ref.discs)
     got = np.asarray(env.clearance(as_cars(ref, slots=len(ref.discs))))
     assert (want <= 0).sum() >= 4  # an obstacle wholly under the car touches no outline point
     assert got == pytest.approx(want, abs=2e-3)

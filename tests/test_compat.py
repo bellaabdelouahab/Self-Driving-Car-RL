@@ -12,7 +12,8 @@ from sdc.drivers.sac import SAC, SACSettings
 from sdc.paths import runs_dir
 from sdc.settings import SettingsError
 from sdc.simulator import rewards
-from sdc.simulator.env import DISCRETE_ACTIONS, EnvSettings
+from sdc.simulator.env import DISCRETE_ACTIONS
+from sdc.simulator.settings import EnvSettings
 from sdc.training.trainer import Trainer, TrainSettings
 
 OBS = 3

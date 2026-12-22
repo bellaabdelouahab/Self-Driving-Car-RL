@@ -34,9 +34,10 @@ from sdc.paths import runs_dir, tracks_dir
 from sdc.settings import Settings, SettingsError
 from sdc.simulator import rewards
 from sdc.simulator.car import Car
-from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv, End, EnvSettings
+from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv, End
 from sdc.simulator.random_tracks import TrackGenSettings, TrackPool
 from sdc.simulator.safety_brake import SafetySettings, guard
+from sdc.simulator.settings import EnvSettings
 from sdc.simulator.track import Track
 from sdc.training.demos import load_demos
 from sdc.training.goals import Curriculum, GeneralistSettings
@@ -344,7 +345,7 @@ class Trainer:
         recent: dict[str, list[float]] = {"return": [], "laps": [], "crash": []}
         stats = dict.fromkeys(self.agent.STATS, float("nan"))
         started, started_at = time.perf_counter(), self.transitions
-        lidar = self.env.lidar
+        lidar = self.env.senses.lidar
         self.report("start", {"angles": lidar.angles, "mount": lidar.mount, "goal": s.transitions})
         shown_track: Track | None = None
         throttle = Throttle(self.env.agent_dt)
@@ -429,7 +430,7 @@ class Trainer:
             "y": st.y.copy(),
             "yaw": st.yaw.copy(),
             "vx": st.vx.copy(),
-            "scan": env.scan.astype(np.float32),
+            "scan": env.senses.scan.astype(np.float32),
             "laps": env.travelled / env.track.length,
             "transitions": self.transitions,
             "episodes": self.episodes,

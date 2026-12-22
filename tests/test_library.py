@@ -8,7 +8,7 @@ from sdc.__main__ import main
 from sdc.app.playback import PAUSE_AT_END, Playback
 from sdc.drivers.ddqn import DDQNSettings
 from sdc.settings import SettingsError
-from sdc.simulator.env import EnvSettings
+from sdc.simulator.settings import EnvSettings
 from sdc.training.library import (
     import_run,
     install_builtin,
