@@ -17,10 +17,10 @@ state of the work against it.
 ## Setup
 
 ```bash
-uv python install 3.12          # Python 3.13+ isn't supported (TensorFlow)
-uv sync
-uv run pytest -q                # ~230 tests, ~3.5 min on the 4-core VPS
-uv run sdc drive --cars 1       # the window (needs a display)
+uv sync --extra jax             # Python 3.10-3.13; JAX only for GPU training
+uv run pytest -q                # ~300 tests, ~6 min on the 4-core VPS
+uv run sdc demo                 # the built-in racer (needs a display)
+uv run sdc drive --cars 1
 uv run sdc train NAME --settings FILE.json
 ```
 
@@ -43,7 +43,17 @@ experiments so they don't mix with the user's own runs.
 | 10: hardening | done: per-car physics, `randomise` (mass, grip, power, steering, LiDAR noise, delays); hardware run config |
 | 11: ROS | later |
 
-## Current work: training the drifter
+## Current work: a version to show people (2026-12-22)
+
+Branch `demo/polish`: the best model so far (`scenarios_control`, 8.40 laps at 7.5M of 20M,
+trained with scenarios switched off) ships as the built-in run `racer`
+(`src/sdc/assets/drivers`), copied into the library on first use; `sdc demo` watches it.
+The README is written for people trying the project. In progress on their own branches:
+`demo/menu` (welcome screen, Watch/Drive/Teach/Tracks modes, goal presets, HUD) and
+`demo/looks` (track themes, kerbs, realistic obstacle props). They merge into `demo/polish`,
+which then gets a demo GIF (`docs/media/demo.gif`) and a PR.
+
+## Earlier work: training the drifter
 
 The goal (the user's words): a professional drifter, fast and hungry for points, that uses
 drifting as a racing technique. Everything the plan needs is built; what remains is training.
@@ -144,9 +154,13 @@ are built, see above.)
 
 ## Branches
 
-- `main`: everything merged and green (Phases 6, 7, 9 and 10 merged on 2026-12-02).
-- `phase-3/stable-training`: merged; `ddqn_2m` was started from it.
-- `phase-3/stability`: soft target updates. Kept as a record only.
+- `main`: everything merged and green, the JAX path included (PR 49, 2026-12-22).
+- `scenarios`: the scenario engine and ~130 families (starts, corners, surfaces, faults), on
+  top of main. Not merged; the racer doesn't need it.
+- `phase1`: on top of `scenarios`: pedestrians, timed gates, a danger term, sensing grip
+  ahead, an endless curriculum. People runs score 0.3-1.4 laps, so not ready for main.
+- `discovery-lab`: research experiments on top of `scenarios`; only on the VPS (not pushed).
+- The `phase-*`, `experiments/*`, `safety/*` and `docs/*` branches are merged and can go.
 
 ## Things that bite
 

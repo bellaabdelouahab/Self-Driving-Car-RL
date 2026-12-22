@@ -1,0 +1,29 @@
+# Changelog
+
+## 2.0.0 (unreleased)
+
+A rewrite of the 2022 project: a new simulator, new learners and a new app.
+
+**Try it**
+- `sdc demo` watches the built-in racer: 8.40 laps in 60 s on tracks it never trained on.
+- A welcome screen and plain-language modes: Watch, Drive, Teach, Tracks.
+- Track themes (Circuit, Street, Rally, Night) and realistic obstacles.
+
+**Simulator**
+- Real units and RC-car physics: a kinematic grip model and a dynamic bicycle with Pacejka tyres, load transfer, a motor curve, wheelspin, a locking handbrake.
+- Sphere-traced LiDAR, an IMU and wheel-speed hardware profile, sensor noise and delays.
+- Random tracks, tracks drawn with the mouse, low-grip patches, obstacles and walking pedestrians, a safety brake.
+- Domain randomisation and mid-drive faults (steering pull, brake failure).
+
+**Learning**
+- Double DQN and SAC, one file each; evaluation on held-out tracks, checkpoints and resume.
+- One model for many goals: the reward weights are an input, so it races, drives smoothly or drifts on request.
+- The simulator, SAC and trainer also in JAX: thousands of cars on a GPU, about 20-40x faster than the CPU path.
+- `sdc cloud --kaggle` trains on Kaggle's free GPUs and imports the run.
+
+**App**
+- Watch, drive and train from one window; a chase camera; demonstrations; an episode library that replays any evaluation from training.
+
+## 1.0 (2022-2024)
+
+The original pyglet + Double DQN version, on the `legacy-main` branch and the `v1-legacy` tag.
