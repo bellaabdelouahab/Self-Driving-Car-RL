@@ -155,22 +155,23 @@ def test_evaluation_drives_can_outlast_training_episodes(tmp_path, monkeypatch):
         TrainSettings(eval_seconds=0.0).validate()
 
 
-def test_the_builtin_racer_installs_once_and_drives(tmp_path):
+@pytest.mark.parametrize("name, laps", [("racer", 8), ("all-rounder", 6.5)])
+def test_the_builtin_drivers_install_once_and_drive(tmp_path, name, laps):
     from sdc.agents.policy import load_player
     from sdc.sim.car import Car
     from sdc.sim.env import BatchedEnv
     from sdc.sim.track_gen import TrackPool
 
-    assert install_builtin(tmp_path) == ["racer"]
+    assert install_builtin(tmp_path) == ["all-rounder", "racer"]
     assert install_builtin(tmp_path) == []
-    info = read_run(tmp_path / "racer")
-    assert info.recorded() and info.best is not None and info.best["laps"] > 8
-    settings = TrainSettings.load(tmp_path / "racer" / "settings.json")
+    info = read_run(tmp_path / name)
+    assert info.recorded() and info.best is not None and info.best["laps"] > laps
+    settings = TrainSettings.load(tmp_path / name / "settings.json")
     env = BatchedEnv(
         Car.builtin(settings.car), TrackPool(1, seed=0).tracks[0], settings.env.replace(cars=2)
     )
     player = load_player(
-        tmp_path / "racer" / "best.keras", env.obs_size, env.context_size, settings.sac
+        tmp_path / name / "best.keras", env.obs_size, env.context_size, settings.sac
     )
     obs = env.reset()
     assert player.act(obs, env.context, deterministic=True).shape == (2, 3)
