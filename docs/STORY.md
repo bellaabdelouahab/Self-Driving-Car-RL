@@ -78,7 +78,7 @@ The best driver was a third of the way in. **What I learned:** keep the best one
 
 ## 6. The racer meets a worn tyre
 
-Then I changed the car while it drove. With 70% of its tyre grip the racer crashed 18 times a
+Then I changed the car while it drove. With 70% of its tyre grip the racer crashed 19 times a
 minute. It had learned one car by heart.
 
 The **all-rounder** practised on cars that break: random grip, steering that pulls, failing
@@ -86,9 +86,9 @@ brakes. It is slightly slower on a good car and crashes far less on a bad one.
 
 | Laps a minute (crashes a minute) | Racer | All-rounder |
 |---|---|---|
-| The car as built | **4.15** (0) | 3.87 (0) |
-| Steering pulls right | 3.61 (3.4) | **3.88** (0.1) |
-| 70% tyre grip | 2.30 (18) | **3.34** (2.3) |
+| The car as built | **4.16** (0) | 3.87 (0) |
+| Steering pulls right | 3.65 (3.0) | **3.89** (0.02) |
+| 70% tyre grip | 2.32 (19) | **3.35** (2.3) |
 
 ## 7. Feeling the road
 
@@ -104,17 +104,25 @@ anything.
 **What I learned:** a good result can have the wrong reason. Test the part, not only the whole.
 
 So I gave the memory its own lesson. The simulator knows the true grip, so during training the
-memory guesses it and is corrected. The driver sees only the guess. After three seconds of driving
-the guesses follow the real grip closely (R² 0.85, where 1 is perfect).
+memory guesses it and is corrected. The driver sees only the guess. That made **adaptive**, and this
+time I tested the part:
+
+| Real grip | What it feels | Crashes a minute | The same driver, memory frozen |
+|---|---|---|---|
+| 100% | 102% | 0 | 0 |
+| 70% | 74% | 0 | 8.1 |
+| 60% | 65% | 1.2 | 12.0 |
+
+Nobody tells it the grip. It feels the tyres let go, and slows down.
 
 ## 8. Where it is now
 
-- Three drivers to watch, each with its own character: racer, all-rounder, steady.
+- Four drivers to watch, each with its own character: racer, all-rounder, adaptive, steady.
 - One command to install, one to run, and a window where you pick a driver, a car and a track, then watch, drive or train.
 - Code in five folders, explained in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 
 **Not solved yet**
 
-- **Fast and safe at once.** The racer is fast, steady is safe. The memory driver should be both, but its training still goes up and then falls.
+- **Never crashing.** In a longer test adaptive crashed once in 256 minutes at full grip and twice at 70%. At 60% it crashes about every other minute, and at 50% several times a minute.
 - **Obstacles.** A driver that never saw one crashes nearly every time. Training with them helped, but it still crashes in about half its drives.
 - **A real car.** The simulator was built with one in mind. That is the last chapter.

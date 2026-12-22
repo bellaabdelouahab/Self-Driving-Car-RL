@@ -120,17 +120,20 @@ xychart-beta
 
 Following the centre line with every corner at the limit of grip gives about 8.2 laps; the racer beats it by cutting corners on a racing line. How it got there, including what didn't work, is in [the story](docs/STORY.md).
 
-**Three built-in drivers.** The racer is the fastest, but it only knows the car it trained on. The all-rounder trained with random tyre grip and faults that strike mid-drive (a steering pull, failing brakes, touchy pedals), so it copes when you change the car in the Car panel:
+**Four built-in drivers**, each with its own character:
 
-| Laps per minute (crashes per car per minute) | Racer | All-rounder |
-|---|---|---|
-| The car it knows | **4.15** (0) | 3.87 (0) |
-| Steering pulls right | 3.61 (3.4) | **3.88** (0.1) |
-| Tyre grip 70% | 2.30 (18) | **3.34** (2.3) |
+- **racer** is the fastest, but it only knows the car it trained on.
+- **all-rounder** trained with random grip and faults that strike mid-drive, so it copes with a changed car.
+- **adaptive** has a memory. It feels how the car responds, works out its own tyre grip and slows down when it drops.
+- **steady** is slow (about 2.8 laps a minute) and hardly ever crashes: twice in 768 car-minutes at 100%, 70% and 60% grip.
 
-The third, steady, is an early version of a driver with a memory. It drives slowly (about 2.8 laps a minute) and stays on the road: 2 crashes in 768 car-minutes at 100%, 70% and 60% grip. At 50% it still crashes often.
+| Laps per minute (crashes per car per minute) | racer | all-rounder | adaptive |
+|---|---|---|---|
+| The car as built | **4.16** (0) | 3.87 (0) | 3.77 (0) |
+| Steering pulls right | 3.65 (3.0) | **3.89** (0.02) | 3.74 (**0**) |
+| Tyre grip 70% | 2.32 (19) | **3.35** (2.3) | 3.27 (**0.02**) |
 
-Watch them side by side: `uv run sdc view racer`, `uv run sdc view all-rounder`, `uv run sdc view steady`.
+Try it: pick adaptive in the Driver menu, lower the tyre grip in the Car menu, and watch the grip it feels follow. With its memory frozen it crashes about 8 times a minute at 70% grip. Below 70% it still crashes: every other minute at 60%, more at 50%.
 
 ## Commands
 
@@ -174,7 +177,7 @@ CI runs the tests on Linux (Python 3.10 to 3.13) and Windows for every pull requ
 ## Roadmap
 
 - 360° sensing with a denser front, for reversing and traffic from behind (in progress)
-- A memory driver that is as fast as the racer and as safe as steady
+- A driver as fast as the racer and as safe as steady, down to very low grip
 - Driving around obstacles without crashing
 - A ROS 2 bridge, then a real RC car
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A fourth built-in driver, adaptive: its memory feels the tyre grip and it slows down when grip drops. At 70% grip it crashes about 0.02 times a minute, the all-rounder 2.3 times.
 - The bottom bar reads as one path: pick a driver, a car and a track, then watch, drive or train.
 - One click in the Driver menu puts a driver at the wheel. A driver that finishes training joins the list and takes it.
 - The code is sorted into five folders: simulator, drivers, training, app, gpu.
