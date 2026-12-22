@@ -12,6 +12,7 @@ A rewrite of the 2022 project: a new simulator, new learners and a new app.
 **Simulator**
 - Real units and RC-car physics: a kinematic grip model and a dynamic bicycle with Pacejka tyres, load transfer, a motor curve, wheelspin, a locking handbrake.
 - Sphere-traced LiDAR, an IMU and wheel-speed hardware profile, sensor noise and delays.
+- An optional LiDAR layout with beams all around, densest at the front, and a second sensor at the rear.
 - Random tracks, tracks drawn with the mouse, low-grip patches, obstacles and walking pedestrians, a safety brake.
 - Domain randomisation and mid-drive faults (steering pull, brake failure).
 

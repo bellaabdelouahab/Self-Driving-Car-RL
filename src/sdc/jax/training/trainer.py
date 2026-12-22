@@ -386,7 +386,7 @@ class JaxTrainer:
     def _warm_start(self, name: str) -> None:
         """The networks and alpha of the run `name` (this trainer's, or the Keras one's, or
         just its best actor), with fresh optimisers, counters and replay."""
-        folder = init_run(name)
+        folder = init_run(name, self.settings.env.lidar)
         st = cast(State, self.carry["sac"])
         checkpoint = folder / "checkpoint"
         if (checkpoint / "state.npz").exists():  # a JAX run; its cars may differ, not its agent

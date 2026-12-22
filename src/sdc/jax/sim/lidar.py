@@ -15,22 +15,23 @@ def scan(
     tr: Tracks,
     res: float,
     ls: LidarSettings,
-    mount: tuple[float, float],
+    mounts: jax.Array,
     angles: jax.Array,
     c: Cars,
     key: jax.Array | None = None,
 ) -> jax.Array:
-    """`Lidar.scan` (cars, beams); with `key`, noisy and with dropouts."""
-    mx, my = mount
-    cs, sn = jnp.cos(c.yaw), jnp.sin(c.yaw)
-    ox, oy = c.x + cs * mx - sn * my, c.y + sn * mx + cs * my
+    """`Lidar.scan` (cars, beams), each beam from its own `mounts` row (beams, 2); with `key`,
+    noisy and with dropouts."""
+    mx, my = mounts.T
+    cs, sn = jnp.cos(c.yaw)[:, None], jnp.sin(c.yaw)[:, None]
+    ox, oy = c.x[:, None] + cs * mx - sn * my, c.y[:, None] + sn * mx + cs * my
     angle = c.yaw[:, None] + angles
     dx, dy = jnp.cos(angle), jnp.sin(angle)
     t = c.track[:, None]
 
     def march(carry: tuple[int, jax.Array, jax.Array]) -> tuple[int, jax.Array, jax.Array]:
         i, dist, active = carry
-        d = sdf_at(tr, res, t, ox[:, None] + dx * dist, oy[:, None] + dy * dist)
+        d = sdf_at(tr, res, t, ox + dx * dist, oy + dy * dist)
         active = active & (d > HIT_TOLERANCE)
         dist = jnp.where(active, dist + d, dist)
         over = active & (dist >= ls.max_range)

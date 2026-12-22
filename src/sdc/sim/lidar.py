@@ -35,6 +35,12 @@ class LidarSettings(Settings):
     scan_hz: float = 10.0
     sweep: bool = False  # beams fire one after another over the scan, as a spinning LiDAR's do
     mount: tuple[float, float] | None = None  # car frame; None = front centre of the car
+    # share of the beams packed into the front `front_deg`, the rest spread over the sides and
+    # rear; 0 = all evenly spaced over `fov_deg`. Needs the full circle
+    front_share: float = 0.0
+    front_deg: float = 120.0
+    # a second sensor at the rear centre of the car, where the beams pointing backwards start
+    rear_sensor: bool = False
 
     def validate(self) -> None:
         if self.beams < 1:
@@ -45,10 +51,28 @@ class LidarSettings(Settings):
             raise SettingsError("max_range and scan_hz must be positive")
         if self.noise < 0 or not 0 <= self.dropout < 1:
             raise SettingsError("noise must be >= 0 and dropout in [0, 1)")
+        if not 0 <= self.front_share <= 1 or not 0 < self.front_deg < 360:
+            raise SettingsError("front_share must be in [0, 1] and front_deg in (0, 360)")
+        if self.front_share > 0 and self.fov_deg != 360:
+            raise SettingsError("front_share needs beams all around: set fov_deg to 360")
+        if self.front_share > 0 and round(self.beams * self.front_share) < 2:
+            raise SettingsError("front_share leaves fewer than two beams at the front")
+
+    def angles(self) -> np.ndarray:
+        """Beam directions relative to the car's heading, right to left."""
+        if self.front_share == 0:
+            return beam_angles(self.beams, self.fov_deg)
+        front = round(self.beams * self.front_share)
+        rest = self.beams - front
+        edge = math.radians(self.front_deg) / 2
+        # from the front sector's left edge round the back to its right edge
+        around = edge + (2 * math.pi - 2 * edge) * np.arange(1, rest + 1) / (rest + 1)
+        around = np.where(around > math.pi - 1e-9, around - 2 * math.pi, around)
+        return np.sort(np.concatenate([np.linspace(-edge, edge, front), around]))
 
 
 def beam_angles(beams: int, fov_deg: float) -> np.ndarray:
-    """Beam directions relative to the car's heading, right to left."""
+    """Evenly spaced beam directions relative to the car's heading, right to left."""
     fov = math.radians(fov_deg)
     if beams == 1:
         return np.zeros(1)
@@ -91,10 +115,20 @@ def trace(
 
 
 class Lidar:
-    def __init__(self, settings: LidarSettings, mount: tuple[float, float]) -> None:
+    def __init__(
+        self,
+        settings: LidarSettings,
+        mount: tuple[float, float],
+        rear: tuple[float, float] = (0.0, 0.0),
+    ) -> None:
+        """`mount` and `rear` are the car's front and rear centre, where the sensors go."""
         self.settings = settings
         self.mount = settings.mount or mount
-        self.angles = beam_angles(settings.beams, settings.fov_deg)
+        self.angles = settings.angles()
+        # where each beam starts on the car, (beams, 2)
+        self.mounts: Array = np.tile(np.array(self.mount, dtype=np.float64), (settings.beams, 1))
+        if settings.rear_sensor:
+            self.mounts[np.abs(self.angles) > math.pi / 2 + 1e-9] = rear
 
     def scan(
         self,
@@ -116,7 +150,7 @@ class Lidar:
         yaw = state.yaw[:, None] - state.yaw_rate[:, None] * age
         x = state.x[:, None] - (state.vx[:, None] * c - state.vy[:, None] * s) * age
         y = state.y[:, None] - (state.vx[:, None] * s + state.vy[:, None] * c) * age
-        mx, my = self.mount
+        mx, my = self.mounts.T
         c, s = np.cos(yaw), np.sin(yaw)
         x, y = x + c * mx - s * my, y + s * mx + c * my
         ox, oy = track.origin

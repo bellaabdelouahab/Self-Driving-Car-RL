@@ -22,7 +22,7 @@ class Scene:
     scan: np.ndarray  # (cars, beams) metres
     laps: np.ndarray
     angles: np.ndarray = field(default_factory=lambda: np.zeros(0))  # beam angles, car frame
-    mount: tuple[float, float] = (0.0, 0.0)  # LiDAR position on the car
+    mount: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # each beam's start on it
 
     @property
     def n(self) -> int:
@@ -40,7 +40,7 @@ class Scene:
             env.scan.copy(),
             laps,
             env.lidar.angles,
-            env.lidar.mount,
+            env.lidar.mounts,
         )
 
     def update(self, frame: dict[str, Any]) -> None:
@@ -49,10 +49,10 @@ class Scene:
             setattr(self, name, np.asarray(frame[name]))
 
     def beams(self, i: int) -> tuple[np.ndarray, np.ndarray]:
-        """Start (2,) and ends (beams, 2) of car i's LiDAR rays, world coordinates."""
+        """Starts and ends, both (beams, 2), of car i's LiDAR rays, world coordinates."""
         c, s = np.cos(self.yaw[i]), np.sin(self.yaw[i])
-        mx, my = self.mount
-        origin = np.array([self.x[i] + c * mx - s * my, self.y[i] + s * mx + c * my])
+        mx, my = self.mount.T
+        starts = np.column_stack([self.x[i] + c * mx - s * my, self.y[i] + s * mx + c * my])
         angles = self.yaw[i] + self.angles
-        ends = origin + self.scan[i][:, None] * np.column_stack([np.cos(angles), np.sin(angles)])
-        return origin, ends
+        ends = starts + self.scan[i][:, None] * np.column_stack([np.cos(angles), np.sin(angles)])
+        return starts, ends

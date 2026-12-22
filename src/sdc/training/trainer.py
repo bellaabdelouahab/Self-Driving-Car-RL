@@ -34,6 +34,7 @@ from sdc.settings import Settings, SettingsError
 from sdc.sim import rewards
 from sdc.sim.car import Car
 from sdc.sim.env import DISCRETE_ACTIONS, BatchedEnv, End, EnvSettings
+from sdc.sim.lidar import LidarSettings
 from sdc.sim.safety import SafetySettings, guard
 from sdc.sim.track import Track
 from sdc.sim.track_gen import TrackGenSettings, TrackPool
@@ -170,18 +171,23 @@ class EvalResult:
         return {k: round(v, 4) for k, v in self.__dict__.items()}
 
 
-def init_run(name: str) -> Path:
-    """The run folder `init_from` names, checked to hold something to start from."""
+def init_run(name: str, lidar: LidarSettings) -> Path:
+    """The run folder `init_from` names, checked to hold something to start from whose beams
+    point where this run's do: a network of the same size would load and misread them."""
     folder = runs_dir() / name
     if not (folder / "checkpoint").is_dir() and not (folder / "best.keras").exists():
         raise SettingsError(f"init_from: no run {name!r} with a checkpoint or best.keras")
+    if (folder / "settings.json").exists():
+        old = TrainSettings.load(folder / "settings.json").env.lidar
+        if not np.array_equal(old.angles(), lidar.angles()) or old.rear_sensor != lidar.rear_sensor:
+            raise SettingsError(f"init_from: {name!r} learned with a different LiDAR layout")
     return folder
 
 
-def warm_start(agent: DDQN | SAC, name: str) -> None:
+def warm_start(agent: DDQN | SAC, name: str, lidar: LidarSettings) -> None:
     """Start `agent` from the networks of the run `name`: its checkpoint, else its best
     actor. Counters, optimiser state and replay start fresh."""
-    folder = init_run(name)
+    folder = init_run(name, lidar)
     saved = "actor.weights.h5" if isinstance(agent, SAC) else "online.weights.h5"
     if (folder / "checkpoint" / saved).exists():
         agent.warm_start(folder / "checkpoint")
@@ -298,7 +304,7 @@ class Trainer:
             self._resume()  # the demos are in the saved replay already, or were dropped with it
             return
         if s.init_from is not None:
-            warm_start(self.agent, s.init_from)
+            warm_start(self.agent, s.init_from, s.env.lidar)
         if s.demos:
             demos = load_demos(s.demos, self.env.obs_size, self.env.context_size)
             self.agent.add_demos(demos)
@@ -335,7 +341,7 @@ class Trainer:
         stats = dict.fromkeys(self.agent.STATS, float("nan"))
         started, started_at = time.perf_counter(), self.transitions
         lidar = self.env.lidar
-        self.report("start", {"angles": lidar.angles, "mount": lidar.mount, "goal": s.transitions})
+        self.report("start", {"angles": lidar.angles, "mount": lidar.mounts, "goal": s.transitions})
         shown_track: Track | None = None
         throttle = Throttle(self.env.agent_dt)
         last_frame = 0.0

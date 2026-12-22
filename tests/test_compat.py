@@ -13,6 +13,7 @@ from sdc.paths import runs_dir
 from sdc.settings import SettingsError
 from sdc.sim import rewards
 from sdc.sim.env import DISCRETE_ACTIONS, EnvSettings
+from sdc.sim.lidar import LidarSettings
 from sdc.training.trainer import Trainer, TrainSettings
 
 OBS = 3
@@ -202,3 +203,12 @@ def test_without_a_checkpoint_the_best_policy_seeds_the_run(tmp_path, monkeypatc
         Trainer(tmp_path / "missing", tiny("ddqn", init_from="nothing"))
     with pytest.raises(SettingsError):
         tiny("sac", init_from=" ").validate()
+
+
+def test_a_run_cannot_start_from_another_lidar_layout(tmp_path, monkeypatch):
+    monkeypatch.setenv("SDC_DATA_DIR", str(tmp_path / "data"))
+    Trainer(runs_dir() / "front", tiny("sac")).checkpoint()
+    Trainer(tmp_path / "same", tiny("sac", init_from="front"))
+    around = EnvSettings(cars=2, lidar=LidarSettings(fov_deg=360, front_share=0.6))
+    with pytest.raises(SettingsError, match="LiDAR layout"):
+        Trainer(tmp_path / "new", tiny("sac", init_from="front").replace(env=around))

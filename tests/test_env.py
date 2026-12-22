@@ -78,6 +78,45 @@ def test_beam_angles():
     assert np.diff(full) == pytest.approx([math.pi / 2] * 3)
 
 
+AROUND = LidarSettings(fov_deg=360, front_share=0.6, rear_sensor=True, noise=0.0)
+
+
+def test_default_layout_is_the_one_shipped_models_learned(pool):
+    lidar = BatchedEnv(Car.builtin(), pool).lidar
+    assert lidar.angles.tolist() == np.linspace(-0.75 * math.pi, 0.75 * math.pi, 32).tolist()
+    assert (lidar.mounts == lidar.mount).all() and lidar.mounts.shape == (32, 2)
+
+
+@pytest.mark.parametrize("beams", [31, 32, 40])
+def test_beams_all_around_are_densest_in_front(beams):
+    angles = np.degrees(AROUND.replace(beams=beams).angles())
+    front = np.abs(angles) <= 60 + 1e-6
+    assert len(angles) == beams and front.sum() == round(0.6 * beams)
+    steps = np.diff(np.append(angles, angles[0] + 360))
+    assert (steps > 0).all()  # right to left, none twice
+    assert steps.max() < 20  # nothing blind, the back included
+    assert np.diff(angles[front]).max() < steps.max() / 2
+    sides = angles[angles > -180 + 1e-6]  # without the one straight back, if any
+    assert sides == pytest.approx(-sides[::-1])  # the same on both sides
+
+
+def test_rear_beams_start_behind_the_car(ring):
+    lidar = Lidar(AROUND, mount=(0.3, 0.0), rear=(-0.2, 0.0))
+    back = int(np.argmax(np.abs(lidar.angles)))
+    ahead = int(np.argmin(np.abs(lidar.angles)))
+    # facing the outer wall at x = 11 from x = 10, the inner one at x = 9 behind
+    d = lidar.scan(ring, facing(10.0, 0.0, 0.0))[0]
+    assert d[[ahead, back]] == pytest.approx([0.7, 0.8], abs=0.02)
+
+
+@pytest.mark.parametrize(
+    "bad", [{"front_share": 0.6}, {"front_share": 1.5}, {"front_share": 0.02, "fov_deg": 360}]
+)
+def test_bad_lidar_layouts_are_refused(bad):
+    with pytest.raises(SettingsError):
+        LidarSettings(**bad)
+
+
 # --- rewards ---
 
 
