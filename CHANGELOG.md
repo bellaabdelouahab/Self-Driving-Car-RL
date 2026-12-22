@@ -1,8 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- The bottom bar reads as one path: pick a driver, a car and a track, then watch, drive or train.
+- One click in the Driver menu puts a driver at the wheel. A driver that finishes training joins the list and takes it.
+- The code is sorted into five folders: simulator, drivers, training, app, gpu.
+- A guide to the code (`docs/HOW_IT_WORKS.md`) and the story of the project (`docs/STORY.md`).
+- Training recipes moved to `experiments/*.json`; the old experiment scripts are gone.
+
 ## 2.1.0 (2026-12-22)
 
-- A third built-in driver, steady: it has a memory (an LSTM beside the driver network) and feels its tyre grip from how the car responds. Slower, but it hardly ever crashes down to 60% grip.
+- A third built-in driver, steady, with a memory (an LSTM beside the driver network). Slower, but it hardly ever crashes down to 60% grip. (Tested later: its memory doesn't tell grip apart; it is safe because it is slow.)
 - Obstacles always leave the car a way through.
 - Training: drivers with memory, random tyre grip and obstacles on the GPU; the safest policy is saved beside the fastest.
 
