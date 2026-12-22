@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 from sdc import __version__
 from sdc.paths import data_dir
 
+THEME_NAMES = ("circuit", "street", "rally", "night")
+
 if TYPE_CHECKING:
     from sdc.training.trainer import TrainSettings
 
@@ -28,10 +30,14 @@ def build_parser() -> argparse.ArgumentParser:
     view.add_argument("--screenshot", help="save a frame (or a clip, for .gif) and quit")
     view.add_argument("--after", type=float, default=5.0, help="seconds to run before saving")
     view.add_argument("--follow", action="store_true", help="start following the first car")
-    view.add_argument("--train-settings", help="settings file for Train > Start training")
+    view.add_argument("--train-settings", help="settings file for Teach > Start training")
+    demo = commands.add_parser("demo", help="watch the built-in racer drive")
+    demo.add_argument("--cars", type=int, default=4)
     drive = commands.add_parser("drive", help="drive a car yourself (arrows, Space)")
     drive.add_argument("run", nargs="?", help="a run whose policy drives the other cars")
     drive.add_argument("--cars", type=int, help="cars on track (default 1, or 4 with a run)")
+    for p in (view, drive):  # names as in ui/themes.py, listed here so --help stays fast
+        p.add_argument("--theme", choices=THEME_NAMES, default="circuit", help="track look")
     commands.add_parser("runs", help="list the runs in the data folder")
     replay = commands.add_parser("replay", help="watch a run's recorded evaluation drives")
     replay.add_argument("run")
@@ -290,7 +296,15 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(levelname)s %(name)s: %(message)s",
     )
-    # the app and the trainer get their own commands in later phases
+    if args.command in ("view", "drive", "demo", "runs", "replay"):
+        from sdc.paths import ensure_dir, runs_dir
+        from sdc.training.library import install_builtin
+
+        install_builtin(ensure_dir(runs_dir()))
+    if args.command == "demo":
+        args.command, args.run, args.follow = "view", "racer", True
+        args.screenshot = args.train_settings = None
+        args.after = 5.0
     if args.command == "train":
         train(args.run, args.transitions, args.settings)
     elif args.command == "view":
@@ -312,6 +326,7 @@ def main(argv: list[str] | None = None) -> int:
             follow=args.follow,
             train_settings=trainer_settings,
             run_settings=settings,
+            theme=args.theme,
         )
     elif args.command == "drive":
         from sdc.paths import runs_dir
@@ -319,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
 
         policy = runs_dir() / args.run / "best.keras" if args.run else None
         cars = args.cars or (4 if args.run else 1)
-        watch(policy, cars=cars, human=True, run_settings=run_settings(args.run))
+        watch(policy, cars=cars, human=True, run_settings=run_settings(args.run), theme=args.theme)
     elif args.command == "runs":
         list_runs()
     elif args.command == "replay":

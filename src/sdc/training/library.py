@@ -12,6 +12,7 @@ import json
 import shutil
 import zipfile
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,8 @@ from sdc.sim.env import BatchedEnv
 from sdc.sim.track import Track, TrackSpec
 
 # per step and car; laps is progress so far over the track length
+# trained drivers that ship with the package, so there's something to watch from the start
+BUILTIN_DRIVERS = Path(str(files("sdc") / "assets" / "drivers"))
 FIELDS = ("x", "y", "yaw", "vx", "vy", "yaw_rate", "steer", "controls", "laps")
 
 
@@ -171,6 +174,16 @@ def read_run(folder: Path) -> RunInfo:
         int(settings.get("transitions", 0)),
         evals,
     )
+
+
+def install_builtin(root: Path) -> list[str]:
+    """Copy the built-in drivers into the library once; a run of the same name is left alone."""
+    added = []
+    for source in sorted(p for p in BUILTIN_DRIVERS.iterdir() if p.is_dir()):
+        if not (root / source.name).exists():
+            shutil.copytree(source, root / source.name)
+            added.append(source.name)
+    return added
 
 
 def list_runs(root: Path) -> list[RunInfo]:
