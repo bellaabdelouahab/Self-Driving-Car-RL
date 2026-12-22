@@ -36,9 +36,9 @@ class Welcome(Widget):
         super().__init__()
         self.on_close = on_close
         self.title = Label("Self-driving cars", TEXT, bold=True, size=2.2 * FONT)
-        self.about = Label("Cars that teach themselves to drive. What would you like to do?", DIM)
+        self.about = Label("Cars that learn to drive on their own. Pick one:", DIM)
         self.cards = [Card(title, about, self._choose(action)) for title, about, action in choices]
-        self.footer = Label("Esc, or a click outside, to just look around", FAINT, size=SMALL)
+        self.footer = Label("or press Esc to just look around", FAINT, size=SMALL)
         self.visible = True
         self.box = Rect()
         self.over: Widget | None = None

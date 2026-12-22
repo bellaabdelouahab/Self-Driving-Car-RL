@@ -270,17 +270,30 @@ class Button(Widget):
     interactive = True
 
     def __init__(
-        self, text: str, on_click: Callable[[], None] | None = None, key: str = ""
+        self,
+        text: str,
+        on_click: Callable[[], None] | None = None,
+        key: str = "",
+        icon: str = "",
     ) -> None:
         super().__init__()
         self.text, self.on_click, self.key = text, on_click, key
         self.active = False  # drawn in the accent colour: the primary action, or chosen
+        self.icon = icon  # drawn before the text (icons.py), or alone when there's no text
+        self.icon_shapes: list[Any] = []
 
     def measure(self, ui: float) -> tuple[float, float]:
+        if self.icon and not self.caption():
+            return ROW * ui, ROW * ui
         return self._content_width(ui) + 3 * PAD * ui, ROW * ui
+
+    def _icon_size(self, ui: float) -> float:
+        return 0.55 * ROW * ui if self.icon else 0.0
 
     def _content_width(self, ui: float) -> float:
         width = text_width(self.caption(), ui)
+        if self.icon:
+            width += self._icon_size(ui) + (PAD * ui * 0.6 if self.caption() else 0)
         if self.key:
             width += PAD * ui + text_width(self.key, ui, SMALL)
         return width
@@ -309,6 +322,28 @@ class Button(Widget):
         self._label()
         self._label(FAINT, size=SMALL)
 
+    def delete(self) -> None:
+        for shape in self.icon_shapes:
+            shape.delete()
+        self.icon_shapes = []
+        super().delete()
+
+    def _draw_icon(self, x: float, cy: float) -> float:
+        """Draw the icon with its left edge at x; returns where the text can start."""
+        for shape in self.icon_shapes:
+            shape.delete()
+        self.icon_shapes = []
+        if not self.icon:
+            return x
+        from sdc.ui import icons
+
+        size = self._icon_size(self.ui)
+        color = self.key_color() if isinstance(self, FoldButton) else self.text_color()
+        self.icon_shapes = icons.draw(
+            self.icon, x + size / 2, cy, size, color, self.batch, self._group(3)
+        )
+        return x + size + (PAD * self.ui * 0.6 if self.caption() else 0)
+
     def refresh(self) -> None:
         if self.built:
             face, label, key = self.shapes[:3]
@@ -317,9 +352,12 @@ class Button(Widget):
             face.color = self.base_color()
             label.text, label.font_size, label.color = self.caption(), FONT * ui, self.text_color()
             key.text, key.font_size, key.color = self.key, SMALL * ui, self.key_color()
-            # text and key centred together, measured now the font has them
+            # icon, text and key centred together, measured now the font has them
             width = label.content_width + (PAD * ui + key.content_width if self.key else 0)
-            x = r.x + max((r.w - width) / 2, PAD * ui)
+            if self.icon:
+                width += self._icon_size(ui) + (PAD * ui * 0.6 if self.caption() else 0)
+            x = r.x + max((r.w - width) / 2, PAD * ui if self.caption() else 0)
+            x = self._draw_icon(x, r.y + r.h / 2)
             label.position = (x, r.y + r.h / 2, 0)
             key.position = (x + label.content_width + PAD * ui, r.y + r.h / 2, 0)
 
@@ -405,6 +443,9 @@ class FoldButton(FlatButton):
             label, key = self.shapes[1:3]
             label.x = self.rect.x
             key.x = self.rect.x + label.content_width + PAD * self.ui
+            # the chevron goes after the text
+            cy = self.rect.y + self.rect.h / 2
+            self._draw_icon(label.x + label.content_width + PAD * self.ui * 0.6, cy)
 
 
 class TabButton(FlatButton):
@@ -416,9 +457,7 @@ class TabButton(FlatButton):
     def __init__(
         self, text: str, on_click: Callable[[], None] | None = None, icon: str = ""
     ) -> None:
-        super().__init__(text, on_click)
-        self.icon = icon
-        self.icon_shapes: list[Any] = []
+        super().__init__(text, on_click, icon=icon)
 
     def _content_width(self, ui: float) -> float:
         width = self.ICON * ui if self.icon else 0.0
@@ -436,12 +475,6 @@ class TabButton(FlatButton):
 
     def text_color(self) -> Color:
         return TEXT if self.active or self.hovered else DIM
-
-    def delete(self) -> None:
-        for shape in self.icon_shapes:
-            shape.delete()
-        self.icon_shapes = []
-        super().delete()
 
     def refresh(self) -> None:
         if not self.built:
@@ -726,13 +759,13 @@ class Collapsible(Widget):
         super().__init__()
         self.text, self.body, self.on_toggle = text, body, on_toggle
         self.open = False
-        self.header = FoldButton(text, self.toggle, key="show")
+        self.header = FoldButton(text, self.toggle, icon="down")
 
     def toggle(self) -> None:
         if self.open:
             self.body.delete()  # it leaves the tree, so nothing else would delete it
         self.open = not self.open
-        self.header.key = "hide" if self.open else "show"
+        self.header.icon = "up" if self.open else "down"
         if self.on_toggle is not None:
             self.on_toggle()
 
@@ -789,7 +822,7 @@ class Panel(Widget):
         self.title = Label(title, TEXT, bold=True, size=TITLE)
         self.subtitle = Label(subtitle, DIM) if subtitle else None
         self.body = body
-        self.close = FlatButton("x", on_close) if on_close is not None else None
+        self.close = FlatButton("", on_close, icon="close") if on_close is not None else None
         self.view = Rect()  # where the body shows
         self.scroll = 0.0  # pixels the body is moved up by
         self.overflow = 0.0  # how far it can be

@@ -107,6 +107,16 @@ class RandomiseSettings(Settings):
         return self != RandomiseSettings()
 
 
+@dataclass(frozen=True)
+class Tuning:
+    """Changes to the car made while it drives, as factors on its own numbers."""
+
+    grip: float = 1.0  # tyre friction (drift physics only: the grip model can't slide)
+    power: float = 1.0  # motor
+    brakes: float = 1.0
+    pull: float = 0.0  # steering off-centre, -1 to 1, as if the wheels were misaligned
+
+
 PULL, BRAKE_FAILURE, SENSITIVITY, HIDDEN = range(4)  # columns of `BatchedEnv.disturb_at`
 NEVER = np.iinfo(np.int32).max  # onset step of a disturbance that doesn't happen
 
@@ -260,6 +270,7 @@ class BatchedEnv:
         self.obs_size = s.lidar.beams + (8 if s.observation == "sim" else 7)
         self.track: Track = tracks if isinstance(tracks, Track) else tracks.tracks[0]
         self.patches = patches(self.track, s.surface)
+        self.tuning = Tuning()  # changes made while driving, kept through resets
         self._allocate()
 
     # --- public ---
@@ -324,6 +335,8 @@ class BatchedEnv:
         controls.handbrake[:] = applied[:, 2]  # proportional: a hard pull locks the rear
         if s.disturbances.active:  # what reaches the wheels; the policy sees what it chose
             self._disturb(controls)
+        if self.tuning.pull:
+            controls.steer[:] = np.clip(controls.steer + self.tuning.pull, -1, 1)
 
         walk(self.track, self.discs, self.disc_velocity, s.obstacles, self.agent_dt, self.rng)
         crash = np.zeros(n, dtype=bool)
@@ -500,6 +513,8 @@ class BatchedEnv:
             self._randomise(mask, k)
         if s.disturbances.active:
             self._draw_disturbances(mask, k)
+        if self.tuning != Tuning():
+            self._apply_tuning(mask)
         seg, arc, lat = track.project_many(
             self.state.x[mask], self.state.y[mask], self.segment[mask]
         )
@@ -604,6 +619,28 @@ class BatchedEnv:
         self.observation_delays[mask] = s.observation_delay + rng.integers(
             0, r.extra_observation_delay + 1, k
         )
+
+    def tune(self, tuning: Tuning) -> None:
+        """Change every car's tyres, motor, brakes or steering while it drives. Nothing of it
+        reaches the observation, so a driver has to notice the change from how the car moves."""
+        self.tuning = tuning
+        self._apply_tuning(np.ones(self.n, dtype=bool))
+
+    def _apply_tuning(self, mask: np.ndarray) -> None:
+        t, k = self.tuning, int(mask.sum())
+        mass, grip, power, steer = self.car_factors[mask].T
+        g = np.tile(self.grip, (k, 1))  # the same packing as _randomise, with the tuning on top
+        g[:, 3] *= steer
+        g[:, 6] *= power * t.power
+        g[:, 7] *= power * t.brakes
+        self.car_grip_p[mask] = g
+        d = np.tile(self.drift, (k, 1))
+        d[:, 3:5] *= mass[:, None]
+        d[:, 5] *= grip * t.grip
+        d[:, 9] *= steer
+        d[:, 12] *= power * t.power
+        d[:, 13] *= power * t.brakes
+        self.car_drift_p[mask] = d
 
     def _draw_disturbances(self, mask: np.ndarray, k: int) -> None:
         """Which disturbances the masked cars' new episodes get, when, and how bad."""
