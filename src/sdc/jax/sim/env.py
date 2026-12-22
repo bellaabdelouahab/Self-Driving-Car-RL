@@ -30,12 +30,13 @@ from sdc.sim.env import (
     onset_steps,
 )
 from sdc.sim.lidar import beam_angles
+from sdc.sim.obstacles import ObstacleSettings
 from sdc.sim.physics import GRAVITY, STOP_SPEED, drift_params, grip_params
 from sdc.sim.track import Track
 
 from . import collision, lidar
 from .physics import Cars, step_drift, step_grip
-from .track import pose_at, project, stack_tracks, wrap
+from .track import NO_DISC, pose_at, project, stack_tracks, wrap
 
 DISTURBANCE = ("disturb_at", "pull", "brake_kept", "gain", "hidden")  # `Cars` fields
 
@@ -54,18 +55,21 @@ class Step(NamedTuple):
 class JaxEnv:
     """Static settings and device arrays; `reset` and `step` are pure and jit-compile."""
 
-    def __init__(self, car: Car, tracks: list[Track], settings: EnvSettings, cars: int) -> None:
+    def __init__(
+        self, car: Car, tracks: list[Track], settings: EnvSettings, cars: int, seed: int = 0
+    ) -> None:
         s = self.settings = settings
         if s.observation != "sim" or s.action_delay or s.observation_delay:
             raise SettingsError("the JAX env has the 'sim' observation and no delays")
-        if s.randomise.replace(grip=(1.0, 1.0)).active or s.obstacles.per_10m > 0 or s.lidar.sweep:
+        if s.randomise.replace(grip=(1.0, 1.0)).active or s.obstacles.speed[1] > 0 or s.lidar.sweep:
             raise SettingsError(
-                "the JAX env randomises only grip, and has no obstacles or LiDAR sweep"
+                "the JAX env randomises only grip, its obstacles stand still, and it has no "
+                "LiDAR sweep"
             )
         self.n = cars
-        self.tracks, self.res = stack_tracks(tracks, s)
+        self.tracks, self.res = stack_tracks(tracks, s, seed)
         # the NumPy env works out everything that doesn't change, the context included
-        ref = BatchedEnv(car, tracks[0], s.replace(cars=1), seed=0)
+        ref = BatchedEnv(car, tracks[0], s.replace(cars=1, obstacles=ObstacleSettings()), seed=0)
         self.params = p = ref.params
         self.obs_size, self.context_size = ref.obs_size, ref.context_size
         self.context = jnp.asarray(np.tile(ref.context, (cars, 1)))
@@ -89,6 +93,16 @@ class JaxEnv:
 
     def clearance(self, c: Cars) -> jax.Array:
         return collision.clearance(self.tracks, self.res, self.samples, self.radius, c)
+
+    def layout(self, c: Cars, key: jax.Array) -> jax.Array:
+        """Each car's obstacles for a new episode (cars, D, 3): one of its track's layouts,
+        without those within `ObstacleSettings.clear` of where it starts."""
+        tr = self.tracks
+        pick = jax.random.randint(key, (self.n,), 0, tr.discs.shape[1])
+        d = tr.discs[c.track, pick]
+        near = jnp.hypot(d[..., 0] - c.x[:, None], d[..., 1] - c.y[:, None])
+        gone = near < self.settings.obstacles.clear
+        return jnp.where(gone[..., None], jnp.asarray(NO_DISC, d.dtype), d)
 
     def lidar(self, c: Cars, key: jax.Array | None = None) -> jax.Array:
         return lidar.scan(
@@ -207,7 +221,9 @@ class JaxEnv:
                 jax.random.fold_in(key, 2), (n,), minval=s.randomise.grip[0],
                 maxval=s.randomise.grip[1],
             ),
+            discs=c.discs,
         )  # fmt: skip
+        fresh = fresh._replace(discs=self.layout(fresh, jax.random.fold_in(key, 3)))
         pick = lambda new, old: jnp.where(  # noqa: E731
             mask.reshape(mask.shape + (1,) * (old.ndim - 1)), new, old
         )
@@ -225,6 +241,9 @@ class JaxEnv:
             scan=jnp.zeros((n, beams)), controls=jnp.zeros((n, 3)),
             **dict(zip(DISTURBANCE, self._undisturbed(), strict=True)),
             grip=jnp.ones(n),
+            discs=jnp.broadcast_to(
+                jnp.asarray(NO_DISC), (n, self.tracks.discs.shape[2], 3)
+            ),
         )  # fmt: skip
         k1, k2, k3 = jax.random.split(key, 3)
         c = self._place(blank, jnp.ones(n, bool), k1)
