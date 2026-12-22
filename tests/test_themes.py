@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 
 from sdc.__main__ import THEME_NAMES, build_parser
-from sdc.sim.track import Track, TrackSpec
-from sdc.ui import props
-from sdc.ui.themes import THEMES, bake, get_theme, kerb_runs
+from sdc.app import props
+from sdc.app.themes import THEMES, bake, get_theme, kerb_runs
+from sdc.simulator.track import Track, TrackSpec
 
 
 def stadium(straight=12.0, radius=4.0, width=2.0, spacing=0.25) -> Track:

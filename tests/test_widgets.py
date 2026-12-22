@@ -1,12 +1,12 @@
 import numpy as np
 import pytest
 
-from sdc.ui.hud import LapTimer, lap_time
-from sdc.ui.input import InputRouter
-from sdc.ui.menu import KEY_1, KEY_ESCAPE, KEY_H, BottomMenu, Tab
-from sdc.ui.panels import GOALS
-from sdc.ui.welcome import Welcome
-from sdc.ui.widgets import (
+from sdc.app.clicks import InputRouter
+from sdc.app.hud import LapTimer, lap_time
+from sdc.app.menu import KEY_1, KEY_ESCAPE, KEY_H, BottomMenu, Tab
+from sdc.app.panels import GOALS
+from sdc.app.welcome import Welcome
+from sdc.app.widgets import (
     PAD,
     ROW,
     Button,

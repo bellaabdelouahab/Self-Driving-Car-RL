@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 
 from sdc.settings import SettingsError
-from sdc.sim.car import Car
-from sdc.sim.env import (
+from sdc.simulator.car import Car
+from sdc.simulator.env import (
     BRAKE_FAILURE,
     HIDDEN,
     NEVER,
@@ -17,8 +17,8 @@ from sdc.sim.env import (
     EnvSettings,
     onset_steps,
 )
-from sdc.sim.lidar import LidarSettings
-from sdc.sim.track import Track, TrackSpec
+from sdc.simulator.lidar import LidarSettings
+from sdc.simulator.track import Track, TrackSpec
 
 OFF = DisturbanceSettings()
 ALL = DisturbanceSettings(pull=1.0, brake_failure=1.0, sensitivity=1.0, hidden=1.0)
@@ -197,7 +197,7 @@ def run_for(env, steps, throttle=1.0, steer=0.0):
 
 
 def test_tuning_the_car_while_it_drives(car, straight):
-    from sdc.sim.env import Tuning
+    from sdc.simulator.env import Tuning
 
     plain = run_for(make(car, straight), 40)
     weak = make(car, straight)

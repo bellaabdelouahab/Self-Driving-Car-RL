@@ -4,15 +4,15 @@ drive the same, and can seed new runs."""
 import numpy as np
 import pytest
 
-from sdc.agents.base import Transitions
-from sdc.agents.ddqn import DDQN, DDQNSettings
-from sdc.agents.nets import widen_columns, widen_rows
-from sdc.agents.policy import load_player
-from sdc.agents.sac import SAC, SACSettings
+from sdc.drivers.base import Transitions
+from sdc.drivers.ddqn import DDQN, DDQNSettings
+from sdc.drivers.load import load_player
+from sdc.drivers.networks import widen_columns, widen_rows
+from sdc.drivers.sac import SAC, SACSettings
 from sdc.paths import runs_dir
 from sdc.settings import SettingsError
-from sdc.sim import rewards
-from sdc.sim.env import DISCRETE_ACTIONS, EnvSettings
+from sdc.simulator import rewards
+from sdc.simulator.env import DISCRETE_ACTIONS, EnvSettings
 from sdc.training.trainer import Trainer, TrainSettings
 
 OBS = 3

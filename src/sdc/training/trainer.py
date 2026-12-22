@@ -26,20 +26,20 @@ from typing import Any, ClassVar, Literal
 
 import numpy as np
 
-from sdc.agents.base import Agent, Transitions
-from sdc.agents.ddqn import DDQN, DDQNSettings
-from sdc.agents.memory import MemorySettings
-from sdc.agents.sac import SAC, SACSettings
+from sdc.drivers.base import Agent, Transitions
+from sdc.drivers.ddqn import DDQN, DDQNSettings
+from sdc.drivers.memory import MemorySettings
+from sdc.drivers.sac import SAC, SACSettings
 from sdc.paths import runs_dir, tracks_dir
 from sdc.settings import Settings, SettingsError
-from sdc.sim import rewards
-from sdc.sim.car import Car
-from sdc.sim.env import DISCRETE_ACTIONS, BatchedEnv, End, EnvSettings
-from sdc.sim.safety import SafetySettings, guard
-from sdc.sim.track import Track
-from sdc.sim.track_gen import TrackGenSettings, TrackPool
-from sdc.training.context import Curriculum, GeneralistSettings
+from sdc.simulator import rewards
+from sdc.simulator.car import Car
+from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv, End, EnvSettings
+from sdc.simulator.random_tracks import TrackGenSettings, TrackPool
+from sdc.simulator.safety_brake import SafetySettings, guard
+from sdc.simulator.track import Track
 from sdc.training.demos import load_demos
+from sdc.training.goals import Curriculum, GeneralistSettings
 from sdc.training.library import EvalRecorder
 
 log = logging.getLogger(__name__)
@@ -74,7 +74,7 @@ class Throttle:
 
 @dataclass(frozen=True)
 class JaxSettings(Settings):
-    """Training on the GPU from end to end (src/sdc/jax), SAC only."""
+    """Training on the GPU from end to end (src/sdc/gpu), SAC only."""
 
     SCHEMA: ClassVar[int] = 1
 
@@ -106,7 +106,7 @@ class TrainSettings(Settings):
     # length of an evaluation drive; None = the training episodes'. Longer than those, laps
     # measure endurance instead of hitting the ceiling of speed x episode length
     eval_seconds: float | None = None
-    # the safety brake (sim/safety.py) between the policy and the car, in training and
+    # the safety brake (simulator/safety_brake.py) between the policy and the car, in training and
     # evaluation alike, so the policy learns to drive inside it; None = off
     safety: SafetySettings | None = None
     checkpoint_every: int = 100_000
@@ -121,13 +121,13 @@ class TrainSettings(Settings):
     algorithm: Literal["ddqn", "sac"] = "ddqn"
     # set: train on the GPU with the JAX simulator and SAC (pip install sdc[jax])
     jax: JaxSettings | None = None
-    # set: an LSTM memory beside the driver (agents/memory.py); JAX trainer only
+    # set: an LSTM memory beside the driver (drivers/memory.py); JAX trainer only
     memory: MemorySettings | None = None
     env: EnvSettings = field(default_factory=EnvSettings)
     agent: DDQNSettings = field(default_factory=DDQNSettings)
     sac: SACSettings = field(default_factory=SACSettings)
     tracks: TrackGenSettings = field(default_factory=TrackGenSettings)
-    # one model for many settings (training/context.py); off: everything as in `env`
+    # one model for many settings (training/goals.py); off: everything as in `env`
     generalist: GeneralistSettings = field(default_factory=GeneralistSettings)
     # a run in the library whose networks (actor, critics, targets, alpha; not its counters or
     # replay) a new run starts from: its checkpoint, or just best.keras's actor without one.
