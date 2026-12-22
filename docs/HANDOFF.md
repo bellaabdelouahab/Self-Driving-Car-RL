@@ -118,7 +118,7 @@ tracks):
   best 7.54 / 7.72 laps over 2 seeds, 32 eval drives.
 - Reference: ideal laps with the real motor curve ~8.23 on the eval tracks; a pro driver is
   90-95% of that (7.4-7.8).
-- Recipe: `experiments/jax/race_gpu.json` (race + comfort, the default: mean best 7.99 laps over 3 seeds, best 8.21 ≈ the ideal 8.23); `race_disturbed.json` adds disturbances.
+- Recipe: `experiments/jax/race_gpu.json` (race + comfort, the default: mean best 7.99 laps over 3 seeds, best 8.21 ≈ the ideal 8.23); `race_disturbed.json` adds disturbances. `race_around.json` sees 360° (`experiments/sensors`: no clear gain for racing, about 30% more jerk).
 
 **Kaggle.** `sdc cloud experiments/jax/race_gpu.json experiments/jax/race_disturbed.json --run race --run disturbed --kaggle --wait`
 pushes a hash-pinned worker as a Kaggle script, one run per GPU, live logs prefixed by run

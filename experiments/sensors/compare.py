@@ -31,10 +31,12 @@ def main() -> None:
         env = BatchedEnv(car, tracks[0], s.env)
         agent = load_player(folder / "best.keras", env.obs_size, env.context_size, s.sac)
         settings = s.env.replace(episode_seconds=120.0)
-        found = [evaluate(agent, car, [t], settings, args.cars, SEED + k)
-                 for k, t in enumerate(tracks)]
-        rows = np.array([[r.laps, r.crash_rate, r.mean_speed, r.mean_g, r.jerk]
-                         for r in found if r is not None])
+        found = [
+            evaluate(agent, car, [t], settings, args.cars, SEED + k) for k, t in enumerate(tracks)
+        ]
+        rows = np.array(
+            [[r.laps, r.crash_rate, r.mean_speed, r.mean_g, r.jerk] for r in found if r is not None]
+        )
         laps, crashed, speed, g, jerk = rows.mean(axis=0)
         print(f"{folder.name:16s} laps {laps:.2f}  crashed {crashed:.1%}  {speed:.2f} m/s  "
               f"{g:.2f} g  jerk {jerk:.2f}  by track {np.round(rows[:, 0], 2).tolist()}",
