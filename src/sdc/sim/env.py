@@ -89,6 +89,8 @@ class RandomiseSettings(Settings):
     # spread of each car's constant IMU offset (gyro and accelerometer), in observation units;
     # a real IMU reads a little off zero at rest, and differently on every unit
     imu_bias: float = 0.0
+    # the drawn mass and grip go in the context; False leaves the policy to feel them
+    told: bool = True
 
     def validate(self) -> None:
         for name in ("mass", "grip", "power", "steer_rate"):
@@ -188,6 +190,10 @@ class EnvSettings(Settings):
     observation: Literal["sim", "hardware"] = "sim"
     action_delay: int = 0  # agent steps between choosing an action and it taking effect
     observation_delay: int = 0  # agent steps the observation lags behind the world
+    # earlier observations added to each one, evenly spread over `history_seconds`, so the
+    # policy can feel how the car responds (a slippery road, a fault) without being told
+    history: int = 0
+    history_seconds: float = 1.0
     # standard deviation of the noise on the speed, sideways speed and yaw rate readings
     # (wheel encoder and IMU), as a fraction of their full scale
     motion_noise: float = 0.0
@@ -211,6 +217,13 @@ class EnvSettings(Settings):
             raise SettingsError("episode_seconds and stall_seconds must be positive")
         if self.action_delay < 0 or self.observation_delay < 0 or self.motion_noise < 0:
             raise SettingsError("delays and motion_noise can't be negative")
+        if self.history < 0 or self.history_seconds <= 0:
+            raise SettingsError("history can't be negative, history_seconds must be positive")
+
+    @property
+    def history_stride(self) -> int:
+        """Agent steps between the observations in the history."""
+        return max(1, round(self.history_seconds * self.agent_hz / max(self.history, 1)))
 
     @property
     def substeps(self) -> int:
@@ -267,7 +280,8 @@ class BatchedEnv:
         beta = math.atan(p.lr / p.wheelbase * math.tan(p.max_steer))
         self.max_yaw_rate = p.max_speed * math.sin(beta) / p.lr
         self._car_part = self._make_car_context()
-        self.obs_size = s.lidar.beams + (8 if s.observation == "sim" else 7)
+        self.frame_size = s.lidar.beams + (8 if s.observation == "sim" else 7)
+        self.obs_size = self.frame_size * (1 + s.history)
         self.track: Track = tracks if isinstance(tracks, Track) else tracks.tracks[0]
         self.patches = patches(self.track, s.surface)
         self.tuning = Tuning()  # changes made while driving, kept through resets
@@ -287,7 +301,8 @@ class BatchedEnv:
         w = self.car_weights / np.abs(self.car_weights).sum(axis=1, keepdims=True)
         drift = np.where(self.car_drift, 1.0, -1.0)[:, None]
         car = np.repeat(self._car_part[None], self.n, axis=0)
-        if self.settings.randomise.active:  # the car's mass and grip, as drawn
+        r = self.settings.randomise
+        if r.active and r.told:  # the car's mass and grip, as drawn
             p = self.params
             car[:, 2] = p.mass * self.car_factors[:, 0] / REF_MASS - 1
             if self.settings.observation == "sim":
@@ -314,7 +329,10 @@ class BatchedEnv:
         if self.settings.obstacles.per_10m > 0:
             self._lay_obstacles()
             self._observe(np.ones(self.n, dtype=bool))  # see them from the start
-        return self._delayed_obs()
+        frame = self._delayed_obs()
+        for past in self._past:
+            past[:] = frame  # a fresh car remembers standing where it starts
+        return self._with_history(frame)
 
     def _lay_obstacles(self) -> None:
         """A new obstacle layout, clear of where the cars are now."""
@@ -418,14 +436,22 @@ class BatchedEnv:
         reward = rewards.combine(terms, self.car_weights)
 
         self._observe(scan_mask=(self.steps % self.scan_every == 0))
-        final_obs = self._delayed_obs()
+        frame = self._delayed_obs()
+        final_obs = self._with_history(frame)
         done = terminated | truncated
         episode_steps = self.steps.copy()
         episode_progress = self.travelled.copy()
         if done.any():
             self._reset_cars(done)
+            frame = self._delayed_obs()
+        obs = self._with_history(frame)
+        if self._past.maxlen:
+            self._past.append(frame.copy())
+            for past in self._past:
+                past[done] = frame[done]  # a car starting over remembers standing there
+            obs[done] = np.tile(frame[done], 1 + self.settings.history)
         return Step(
-            obs=self._delayed_obs(),
+            obs=obs,
             reward=reward,
             terms=terms,
             terminated=terminated,
@@ -471,13 +497,15 @@ class BatchedEnv:
         self.pull: Array = np.zeros(n)
         self.brake_kept: Array = np.ones(n)
         self.gain: Array = np.ones((n, 2))
-        self.hidden: np.ndarray = np.zeros((n, self.obs_size), dtype=bool)
+        self.hidden: np.ndarray = np.zeros((n, self.frame_size), dtype=bool)
         r = s.randomise
         size = s.action_delay + r.extra_action_delay + 1
         self._actions: deque[Array] = deque([np.zeros((n, 3)) for _ in range(size)], size)
         size = s.observation_delay + r.extra_observation_delay + 1
-        empty = np.zeros((n, self.obs_size), dtype=np.float32)
+        empty = np.zeros((n, self.frame_size), dtype=np.float32)
         self._obs: deque[np.ndarray] = deque([empty.copy() for _ in range(size)], size)
+        size = s.history * s.history_stride
+        self._past: deque[np.ndarray] = deque([empty.copy() for _ in range(size)], size)
 
     def _reset_cars(self, mask: np.ndarray) -> None:
         s, track, k = self.settings, self.track, int(mask.sum())
@@ -588,6 +616,13 @@ class BatchedEnv:
     def _delayed_obs(self) -> np.ndarray:
         return self._delayed(self._obs, self.observation_delays).copy()
 
+    def _with_history(self, frame: np.ndarray) -> np.ndarray:
+        """The observation `frame` followed by the history, newest first."""
+        h, stride = self.settings.history, self.settings.history_stride
+        if not h:
+            return frame
+        return np.hstack([frame, *(self._past[-k * stride] for k in range(1, h + 1))])
+
     def _delayed(self, line: deque[np.ndarray], delays: np.ndarray) -> np.ndarray:
         """Each car's row from `delays` steps back; the newest entry is last."""
         if len(line) == 1 or (delays == len(line) - 1).all():
@@ -657,7 +692,7 @@ class BatchedEnv:
         beams = s.lidar.beams
         share = rng.uniform(*d.hidden_beams, k)
         rank = rng.random((k, beams)).argsort(axis=1).argsort(axis=1)  # a random order
-        hidden = np.zeros((k, self.obs_size), dtype=bool)
+        hidden = np.zeros((k, self.frame_size), dtype=bool)
         hidden[:, :beams] = rank < np.round(share * beams)[:, None]
         hidden[:, beams : beams + motion_inputs(s)] = (rng.random(k) < d.hidden_motion)[:, None]
         self.hidden[mask] = hidden
