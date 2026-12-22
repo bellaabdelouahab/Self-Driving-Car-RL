@@ -566,7 +566,7 @@ The data folder defaults to the platform's user data folder (via `platformdirs`)
 
 ### 11.2 Viewing
 
-**Library** panel (6): step through the runs with recorded drives; each shows its algorithm, drift mode, progress and reward weights. **Best** replays the best evaluation; **Earlier** and **Later** step through training. N switches between the evaluation tracks, Tab between cars.
+**Watch** panel (1): step through the runs; each shows its best score, practice so far, algorithm and drift mode. **Watch it drive** loads the run's best policy and lets it drive the cars live (on a thread: TensorFlow takes a while to load). **Replay its best test** replays the best recorded evaluation; **Earlier test** and **Later test** step through training. N switches between the evaluation tracks, Tab between cars.
 
 From the command line: `sdc runs` lists runs, `sdc replay <run> [--at N]` opens a replay, and `sdc import <folder or .zip>` copies a run trained elsewhere (Kaggle, another PC) into the library. An import is checked before it shows up, and paths that would leave the run folder are skipped. `sdc view <run>` drives with the run's own car, physics and reward weights.
 
@@ -594,29 +594,31 @@ Later: overlay several episodes as ghost cars, and play a live stream from a clo
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│                                              ┌─────────────┐ │
-│              track and car view              │ Ep 412      │ │
-│              (zoom, pan, follow car)         │ Score 38.2  │ │
-│                                              │ Best 51.0   │ │
-│                                              │ Eval 47.3   │ │
-│    ┌──── Train ─────────────────────────┐    └─────────────┘ │
-│    │ ▶ Start   ⏸ Pause   Speed 1× 4× max │                    │
-│    │ Run on: ● Local  ○ Cloud            │                    │
-│    │ ☑ Show sensors   ☐ Follow camera    │                    │
-│    └─────────────────────────────────────┘                    │
+│ ┌─────────────┐                              ┌─────────────┐ │
+│ │ AI DRIVER   │      track and car view      │ Training    │ │
+│ │ 6.4 m/s     │      (zoom, pan, follow)     │ Steps  ...  │ │
+│ │ LAP 2  0:02 │                              │ Score  ...  │ │
+│ └─────────────┘                              └─────────────┘ │
+│    ┌──── Teach a new driver ────────────┐                     │
+│    │ [Race] [Smooth] [Drift]            │                     │
+│    │ [ Start training ]                 │                     │
+│    │ Paused  [1x] [4x] [max]            │                     │
+│    │ Advanced: reward weights   show    │                     │
+│    └────────────────────────────────────┘                     │
 ├──────────────────────────────────────────────────────────────┤
-│  Track ▴ │  Car ▴ │  Train ▴ │  Rewards ▴ │  Library ▴ │  Drive ▴ │
+│  Watch 1   Drive 2   Teach 3   Tracks 4     P pause …  View 5 │
 └──────────────────────────────────────────────────────────────┘
 ```
 
+The menu is organised by what you want to do, in plain words; keys 1-5 open the panels and show as faint hints. Opened with nothing to watch (`sdc view` without a run), the window starts on a welcome screen with the four modes as big choices; Esc or a click outside dismisses it. The top-left HUD shows who drives the watched car, its speed (m/s and km/h), its lap, the time into this lap and its best lap (replays and the window's own cars; training shows how far round instead), and a paused badge.
+
 | Menu | Contents |
 |---|---|
-| **Track** | Draw new, width, load, save, clear, continue from end, generate random, undo/redo |
-| **Car** | Pick profile, swap image, size, footprint preview and threshold, drift on/off, physics settings |
-| **Train** | Start/pause, local or cloud, speed, agent, number of cars, settings |
-| **Rewards** | One slider per weight, the drift band and cap, a live breakdown of the current reward terms |
-| **Library** | Runs, episodes, import run, watch best, watch stream, progress view |
-| **Drive** | Drive with the keyboard (arrows, Space = handbrake), record as demonstration |
+| **Watch** | Runs in the library: watch one drive live, replay its best test or any point in training; pause, speed, follow and chase camera, next car and track |
+| **Drive** | Drive car 1 with the keyboard (arrows, Space = handbrake), steering feel, car profile, drift physics, record as demonstration |
+| **Teach** | A goal preset (Race, Smooth, Drift) sets the reward weights; start/stop training, tracks to practise on, pause and speed; the raw weight sliders and a live breakdown of the reward terms fold away under Advanced |
+| **Tracks** | Next track, random track, draw new, continue from the end, undo/redo, close loop, save, width |
+| **View** | Number of cars, next car, sensor beams, follow camera, fit view, interface size |
 
 **Speed** (local training):
 - **1×** throttles training to real time so it can be watched as it learns.

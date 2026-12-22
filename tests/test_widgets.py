@@ -1,8 +1,25 @@
+import numpy as np
 import pytest
 
+from sdc.ui.hud import LapTimer, lap_time
 from sdc.ui.input import InputRouter
 from sdc.ui.menu import KEY_1, KEY_ESCAPE, BottomMenu, Tab
-from sdc.ui.widgets import ROW, Button, Column, Cycle, Label, Rect, Row, Slider, Toggle
+from sdc.ui.panels import GOALS
+from sdc.ui.welcome import Welcome
+from sdc.ui.widgets import (
+    PAD,
+    ROW,
+    Button,
+    Choice,
+    Collapsible,
+    Column,
+    Cycle,
+    Label,
+    Rect,
+    Row,
+    Slider,
+    Toggle,
+)
 
 
 def test_rect_contains_its_edges_once():
@@ -146,3 +163,113 @@ def test_panel_stays_inside_a_small_window():
     menu.toggle(2)
     r = menu.panel.rect
     assert r.x >= 0 and r.x + r.w <= 200
+
+
+def test_menu_tabs_on_the_right_and_show_by_name():
+    tabs = [Tab(n, Column(Button(n))) for n in "AB"] + [Tab("Z", Column(Button("z")), right=True)]
+    menu = BottomMenu(tabs)
+    menu.layout(800, 600, 1.0)
+    a, z = menu.buttons[0].rect, menu.buttons[2].rect
+    assert a.x == pytest.approx(PAD) and z.x + z.w == pytest.approx(800 - PAD)
+    menu.show("Z")
+    assert menu.open == 2 and menu.panel.rect.x + menu.panel.rect.w <= 800
+    menu.show("Z")  # already open: stays open
+    assert menu.open == 2
+
+
+def test_tall_panel_moves_aside_for_what_must_stay_clear():
+    body = Column(*(Button(str(i)) for i in range(16)))
+    menu = BottomMenu([Tab("A", body)])
+    menu.keep_clear = Rect(0, 400, 250, 200)
+    menu.layout(1000, 600, 1.0)
+    menu.toggle(0)
+    r = menu.panel.rect
+    assert r.x >= 250 and r.x + r.w <= 1000
+
+
+def test_choice_reports_picks_but_not_syncs():
+    seen = []
+    c = Choice(["Race", "Smooth", "Drift"], 0, seen.append)
+    c.place(0, 0, 300, ROW, 1.0)
+    assert c.buttons[0].active and not c.buttons[1].active
+    c.hit(299, 1).press(299, 1)
+    assert seen == [2] and c.index == 2 and c.buttons[2].active and not c.buttons[0].active
+    c.set(1)  # changed elsewhere: shown, not reported
+    assert seen == [2] and c.buttons[1].active
+
+
+def test_collapsible_grows_and_hides_its_body():
+    toggled = []
+    inner = Button("weights")
+    fold = Collapsible("advanced", Column(inner), lambda: toggled.append(1))
+    closed = fold.measure(1.0)[1]
+    assert inner not in list(fold.walk())
+    fold.header.press(0, 0)
+    assert fold.open and toggled == [1] and fold.measure(1.0)[1] > closed
+    fold.place(0, 0, 300, fold.measure(1.0)[1], 1.0)
+    assert fold.hit(inner.rect.x + 1, inner.rect.y + 1) is inner
+    fold.header.press(0, 0)
+    assert not fold.open and fold.measure(1.0)[1] == closed
+
+
+def test_welcome_choices_keys_and_dismissal():
+    picked, closed = [], []
+    choices = [(t, "about it", lambda t=t: picked.append(t)) for t in ("watch", "drive", "teach")]
+    w = Welcome(choices, lambda: closed.append(1))
+    w.layout(1200, 800, 1.0)
+    card = w.cards[1].rect
+    assert w.box.contains(card.x, card.y) and w.box.contains(card.x + card.w - 1, card.y)
+    assert w.on_mouse_press(card.x + 5, card.y + 5, 1, 0)
+    assert picked == ["drive"] and not w.visible and closed == [1]
+    assert not w.on_mouse_press(card.x + 5, card.y + 5, 1, 0)  # gone: clicks pass through
+
+    w = Welcome(choices, lambda: closed.append(2))
+    w.layout(1200, 800, 1.0)
+    assert w.on_key_press(KEY_1 + 2, 0) and picked[-1] == "teach" and not w.visible
+    w = Welcome(choices, lambda: closed.append(3))
+    w.layout(1200, 800, 1.0)
+    assert w.on_mouse_press(w.box.x + 2, w.box.y + 2, 1, 0) and w.visible  # its own background
+    assert w.on_key_press(KEY_ESCAPE, 0) and not w.visible and closed[-1] == 3
+    assert not w.on_key_press(KEY_ESCAPE, 0)  # then Esc is someone else's again
+
+
+def test_lap_timer_times_whole_laps_and_restarts():
+    t = LapTimer()
+    t.update(np.array([0.0, 0.5]), 0.0, key="a")
+    t.update(np.array([0.9, 0.95]), 9.0, key="a")
+    assert t.best_lap(0) is None and t.current(0, 9.0) == pytest.approx(9.0)
+    t.update(np.array([1.05, 0.1]), 10.0, key="a")  # car 0 finished a lap, car 1 started over
+    assert t.best_lap(0) == pytest.approx(10.0) and t.best_lap(1) is None
+    assert t.current(0, 12.0) == pytest.approx(2.0) and t.current(1, 12.0) == pytest.approx(2.0)
+    t.update(np.array([2.0, 0.2]), 18.0, key="a")
+    assert t.best_lap(0) == pytest.approx(8.0)  # the faster lap
+    t.update(np.array([0.0, 0.0]), 0.0, key="b")  # something else on show
+    assert t.best_lap(0) is None
+    assert lap_time(83.25) == "1:23.2" and lap_time(None) == "--"
+
+
+def test_goal_presets_are_valid_and_race_matches_the_race_settings():
+    for weights, _ in GOALS.values():
+        weights.validate()
+    race = GOALS["Race"][0]
+    assert (race.progress, race.speed, race.time, race.crash, race.drift) == (1, 0.5, 0.05, 10, 0)
+    assert GOALS["Smooth"][0].jerk > race.jerk and GOALS["Smooth"][0].g_force > race.g_force
+    assert GOALS["Drift"][0].drift > 0
+
+
+def test_a_panel_too_tall_for_the_window_scrolls():
+    buttons = [Button(str(i)) for i in range(30)]
+    menu = BottomMenu([Tab("A", Column(*buttons))])
+    menu.layout(800, 400, 1.0)
+    menu.toggle(0)
+    panel = menu.panel
+    assert panel.rect.y + panel.rect.h <= 400 and panel.overflow > 0
+    last = buttons[-1].rect
+    assert menu.widget_at(last.x + 1, last.y + 1) is None  # out of sight: not clickable
+    x, y = panel.rect.x + 5, panel.rect.y + 5
+    assert menu.on_mouse_scroll(x, y, 0, -100)  # far down: stops at the end
+    assert panel.scroll == panel.overflow
+    last = buttons[-1].rect
+    assert panel.view.contains(last.x + 1, last.y + 1)
+    assert menu.widget_at(last.x + 1, last.y + 1) is buttons[-1]
+    assert not menu.on_mouse_scroll(790, 390, 0, 1)  # outside the panel: the camera zooms
