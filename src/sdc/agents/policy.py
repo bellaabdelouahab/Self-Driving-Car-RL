@@ -30,7 +30,7 @@ def load_player(
     belief = 0
     if remembers:
         with np.load(memory_path(path)) as data:
-            belief = int(data["belief_b"].shape[0])
+            belief = len(data["belief_b"] if "belief_b" in data else data["guess_b"])
     width = inputs_of(model) - obs_size - belief
     if not 0 <= width <= context_size:
         raise ValueError(
