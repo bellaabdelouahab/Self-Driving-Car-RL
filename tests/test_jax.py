@@ -24,14 +24,17 @@ from sdc.sim.env import (  # noqa: E402
     onset_steps,
 )
 from sdc.sim.lidar import LidarSettings  # noqa: E402
+from sdc.sim.obstacles import ObstacleSettings  # noqa: E402
 from sdc.sim.surface import SurfaceSettings  # noqa: E402
 from sdc.sim.track_gen import TrackPool  # noqa: E402
 
 STATE = ("x", "y", "yaw", "vx", "vy", "yaw_rate", "steer", "drive", "slip_f", "slip_r", "wheel")
 
 
-def as_cars(ref: BatchedEnv) -> Cars:
+def as_cars(ref: BatchedEnv, slots: int = 1) -> Cars:
     st = ref.state
+    discs = np.tile([1e6, 1e6, 0.0], (ref.n, slots, 1))
+    discs[:, : len(ref.discs)] = ref.discs
     return Cars(
         *(jnp.asarray(getattr(st, f), jnp.float32) for f in STATE),
         track=jnp.zeros(ref.n, jnp.int32),
@@ -51,6 +54,7 @@ def as_cars(ref: BatchedEnv) -> Cars:
         gain=jnp.asarray(ref.gain, jnp.float32),
         hidden=jnp.asarray(ref.hidden),
         grip=jnp.asarray(ref.car_factors[:, 1], jnp.float32),
+        discs=jnp.asarray(discs, jnp.float32),
     )
 
 
@@ -375,3 +379,39 @@ def test_old_checkpoints_resume_and_seed_new_runs(tmp_path, monkeypatch) -> None
     assert np.asarray(mlp(k.actor, x_new)) == pytest.approx(want, abs=1e-5)
     want = racer.critics[1](xa_old).numpy()
     assert np.asarray(mlp(k.critics[1], xa_new)) == pytest.approx(want, abs=1e-5)
+
+
+def test_obstacles_are_seen_and_hit_as_in_the_numpy_env() -> None:
+    o = ObstacleSettings(per_10m=3.0, every_seconds=1e6)
+    s = EnvSettings(cars=8, obstacles=o, lidar=LidarSettings(noise=0.0, dropout=0.0))
+    track = TrackPool(1, seed=3).tracks[0]
+    ref = BatchedEnv(Car.builtin(), track, s, seed=0)
+    ref.reset()
+    assert len(ref.discs) > 0
+    env = JaxEnv(Car.builtin(), [track], s, 8)
+    c = as_cars(ref, slots=len(ref.discs) + 2)
+    assert np.asarray(env.lidar(c)) == pytest.approx(ref.scan, abs=2e-3)
+    # put each car where an obstacle stands: both envs measure the same overlap
+    on = np.resize(np.arange(len(ref.discs)), 8)
+    ref.state.x[:], ref.state.y[:] = ref.discs[on, 0], ref.discs[on, 1]
+    from sdc.sim.collision import clearance
+
+    want = clearance(track, np.asarray(env.samples, np.float64), ref.state, ref.discs)
+    got = np.asarray(env.clearance(as_cars(ref, slots=len(ref.discs))))
+    assert (want <= 0).sum() >= 4  # an obstacle wholly under the car touches no outline point
+    assert got == pytest.approx(want, abs=2e-3)
+
+
+def test_every_car_starts_clear_of_its_own_obstacles() -> None:
+    o = ObstacleSettings(per_10m=2.0)
+    s = EnvSettings(cars=64, obstacles=o)
+    env = JaxEnv(Car.builtin(), TrackPool(2, seed=3).tracks, s, 64)
+    c, _ = env.reset(jax.random.key(0))
+    d = np.asarray(c.discs)
+    real = d[..., 2] > 0
+    near = np.hypot(d[..., 0] - np.asarray(c.x)[:, None], d[..., 1] - np.asarray(c.y)[:, None])
+    assert real.any(axis=1).mean() > 0.9  # nearly every car has some
+    assert (near[real] >= o.clear).all()
+    assert (
+        len({tuple(np.round(row[r][:, :2].ravel(), 3)) for row, r in zip(d, real, strict=True)}) > 8
+    )

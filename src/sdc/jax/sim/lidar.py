@@ -1,4 +1,4 @@
-"""`sim/lidar.py`: sphere-traced beams on every car's track."""
+"""`sim/lidar.py`: sphere-traced beams on every car's track and its obstacles."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from sdc.sim.lidar import HIT_TOLERANCE, MAX_STEPS, LidarSettings
 
 from .physics import Cars
-from .track import Tracks, sdf_at
+from .track import Tracks, world_at
 
 
 def scan(
@@ -30,7 +30,7 @@ def scan(
 
     def march(carry: tuple[int, jax.Array, jax.Array]) -> tuple[int, jax.Array, jax.Array]:
         i, dist, active = carry
-        d = sdf_at(tr, res, t, ox[:, None] + dx * dist, oy[:, None] + dy * dist)
+        d = world_at(tr, res, t, ox[:, None] + dx * dist, oy[:, None] + dy * dist, c.discs)
         active = active & (d > HIT_TOLERANCE)
         dist = jnp.where(active, dist + d, dist)
         over = active & (dist >= ls.max_range)
