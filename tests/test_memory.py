@@ -8,37 +8,53 @@ import pytest
 jax = pytest.importorskip("jax")
 jnp = pytest.importorskip("jax.numpy")
 
-from sdc.agents.memory import Remembering, belief_of, lstm_step, memory_path  # noqa: E402
+from sdc.agents.memory import MemorySettings, Remembering, memory_path  # noqa: E402
 from sdc.jax.agents import memory as mem  # noqa: E402
 
+FEELS = slice(2, 6)
 
-def params(units=8, inputs=5, belief=3):
-    p = mem.init_memory(jax.random.key(0), inputs, units, belief)
-    # a belief that isn't all zeros, as a trained one
-    p["belief_w"] = jax.random.normal(jax.random.key(1), p["belief_w"].shape) * 0.5
-    return p
+
+def params():
+    return mem.init(jax.random.key(0), 4, 8)
 
 
 def test_the_app_remembers_as_the_gpu_does():
+    learner = mem.MemoryLearner(MemorySettings(units=8), FEELS)
     p, rng = params(), np.random.default_rng(0)
-    x = rng.normal(size=(4, 6, 5)).astype(np.float32)
+    obs = rng.normal(size=(4, 6, 7)).astype(np.float32)
     first = np.zeros((4, 6), bool)
-    first[:, 0] = True
     first[2, 3] = True  # car 2 starts over midway
-    hs, _ = mem.unroll(p, jnp.asarray(x), jnp.asarray(first))
-    q = mem.numpy_params(p)
-    h = c = np.zeros((4, 8))
+    gpu = np.asarray(mem.guess_along(p, jnp.asarray(obs[..., FEELS]), jnp.asarray(first)))
+    app = Remembering(Echo(), learner.for_the_app(p))
     for t in range(6):
-        h, c = np.where(first[:, t, None], 0, h), np.where(first[:, t, None], 0, c)
-        h, c = lstm_step(q, h, c, x[:, t])
-        assert np.asarray(hs[:, t]) == pytest.approx(h, abs=1e-5)
-    assert np.asarray(mem.belief(p, hs[:, -1])) == pytest.approx(belief_of(q, h), abs=1e-5)
+        app.forget(first[:, t]) if t else None
+        assert app.remember(obs[:, t], np.zeros((4, 2))) == pytest.approx(gpu[:, t], abs=1e-5)
 
 
-def test_a_new_memory_starts_with_no_belief():
-    p = mem.init_memory(jax.random.key(0), 5, 8, 3)
-    hs, _ = mem.unroll(p, jnp.ones((2, 4, 5)), jnp.zeros((2, 4), bool))
-    assert (np.asarray(mem.belief(p, hs)) == 0).all()  # so it drives as one without memory
+def test_the_memory_learns_to_guess():
+    """Cars whose speed answers the throttle more or less than it should."""
+    learner = mem.MemoryLearner(MemorySettings(units=16, sequence=12, burn_in=4), slice(0, 2))
+    p, opt = learner.init(jax.random.key(0))
+    update, rng = jax.jit(learner.update), np.random.default_rng(0)
+    errors = []
+    for _ in range(300):
+        gain = rng.uniform(-0.5, 0.5, 32)
+        throttle = rng.uniform(0, 0.25, (32, 12))
+        obs = np.stack([throttle, throttle * (1 + gain[:, None])], axis=2).astype(np.float32)
+        right = np.zeros((32, 12, 5), np.float32)
+        right[..., 4] = gain[:, None]
+        p, opt, error = update(p, opt, obs, np.zeros((32, 12), bool), right)
+        errors.append(float(error))
+    assert np.mean(errors[-20:]) < 0.3 * np.mean(errors[:20])
+
+
+def test_stretches_are_one_car_in_order():
+    learner = mem.MemoryLearner(MemorySettings(sequence=5, burn_in=1, stretches=200), FEELS)
+    # 3 cars, room for 10 steps, full, the oldest at step 7: ages 0..9 start there
+    rows = np.asarray(learner.rows(jax.random.key(0), 3, jnp.asarray(7), jnp.asarray(10), 10))
+    assert (rows % 3 == rows[:, :1] % 3).all()
+    age = (rows // 3 - 7) % 10
+    assert (np.diff(age, axis=1) == 1).all() and age.min() == 0 and age.max() == 9
 
 
 class Echo:
@@ -51,22 +67,20 @@ class Echo:
         return action
 
 
-def test_remembering_feeds_the_belief_and_forgets_on_request():
-    q = mem.numpy_params(params(inputs=3 + 2))
-    r = Remembering(Echo(), q)
-    obs, ctx = np.ones((2, 3)), np.zeros((2, 2))
+def test_the_driver_gets_the_guesses_and_forgets_on_request():
+    r = Remembering(Echo(), mem.MemoryLearner(MemorySettings(units=8), FEELS).for_the_app(params()))
+    obs, ctx = np.ones((2, 7)), np.zeros((2, 2))
     first = r.act(obs, ctx)
-    assert first.shape == (2, 3 + 3)  # the observation, then the belief
+    assert first.shape == (2, 7 + 5)  # the observation, then the guesses
     second = r.act(obs, ctx)
-    assert not np.allclose(first[:, 3:], second[:, 3:])  # it remembers the first step
+    assert not np.allclose(first[:, 7:], second[:, 7:])  # it remembers the first step
     r.forget(np.array([True, False]))
     third = r.act(obs, ctx)
-    assert third[0, 3:] == pytest.approx(first[0, 3:])  # car 0 starts again from empty
-    assert not np.allclose(third[1, 3:], first[1, 3:])
+    assert third[0, 7:] == pytest.approx(first[0, 7:])  # car 0 starts again from empty
+    assert not np.allclose(third[1, 7:], first[1, 7:])
 
 
 def test_trains_a_driver_with_memory_the_app_can_drive(tmp_path) -> None:
-    from sdc.agents.memory import MemorySettings
     from sdc.agents.policy import load_player
     from sdc.jax.training.trainer import JaxTrainer
     from sdc.sim.car import Car
@@ -87,12 +101,12 @@ def test_trains_a_driver_with_memory_the_app_can_drive(tmp_path) -> None:
         eval_seconds=2.0,
         jax=s.jax.replace(cars=16, steps_per_call=4),
         sac=s.sac.replace(batch_size=64, replay_size=4_000, learning_starts=500),
-        memory=MemorySettings(units=16, belief=4, sequence=12, burn_in=4, stretches=8),
+        memory=MemorySettings(units=16, sequence=12, burn_in=4, stretches=8),
     )
     JaxTrainer(tmp_path / "run", s).run()
     best = tmp_path / "run" / "best.keras"
     assert best.exists() and memory_path(best).exists()
-    assert "guess" in (tmp_path / "run" / "train.csv").read_text().splitlines()[0]
+    assert "guess_error" in (tmp_path / "run" / "train.csv").read_text().splitlines()[0]
     env = BatchedEnv(Car.builtin(s.car), TrackPool(1, seed=5).tracks[0], s.env.replace(cars=3))
     player = load_player(best, env.obs_size, env.context_size, s.sac)
     assert isinstance(player, Remembering)
@@ -102,4 +116,4 @@ def test_trains_a_driver_with_memory_the_app_can_drive(tmp_path) -> None:
         player.forget(out.terminated | out.truncated)
         obs = out.obs
     again = JaxTrainer(tmp_path / "run")  # resumes, memory and all
-    assert again.transitions >= 3_000 and again.carry["sac"].memory is not None
+    assert again.transitions >= 3_000 and "memory" in again.carry
