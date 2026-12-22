@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "transitions": 10000000,
-  "seed": 0,
+  "seed": 1,
   "car": "drifter",
   "train_tracks": 32,
   "eval_tracks": 4,
