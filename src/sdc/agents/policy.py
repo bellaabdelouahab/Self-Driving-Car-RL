@@ -5,8 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import keras
+import numpy as np
 
 from sdc.agents.ddqn import DDQN, DDQNSettings
+from sdc.agents.memory import Remembering, memory_path
 from sdc.agents.nets import hidden_of, inputs_of
 from sdc.agents.sac import CONTROLS, SAC, SACSettings
 
@@ -23,7 +25,13 @@ def load_player(
     model = keras.models.load_model(path, safe_mode=True)
     outputs = int(model.output_shape[-1])
     hidden = hidden_of(model)
-    width = inputs_of(model) - obs_size
+    # a driver with memory (agents/memory.py) also reads its belief, after the observation
+    remembers = memory_path(path).exists()
+    belief = 0
+    if remembers:
+        with np.load(memory_path(path)) as data:
+            belief = int(data["belief_b"].shape[0])
+    width = inputs_of(model) - obs_size - belief
     if not 0 <= width <= context_size:
         raise ValueError(
             f"{path} takes {inputs_of(model)} inputs; the env gives {obs_size} + {context_size}"
@@ -32,9 +40,11 @@ def load_player(
     agent: DDQN | SAC
     if outputs == 2 * CONTROLS:  # a SAC actor: a mean and a log std per control
         playing_sac = (sac or SACSettings()).replace(batch_size=1, replay_size=1, hidden=hidden)
-        agent = SAC(obs_size, context_size, playing_sac)
+        agent = SAC(obs_size + belief, context_size, playing_sac)
     else:
         playing = DDQNSettings(batch_size=1, replay_size=1, hidden=hidden)
         agent = DDQN(obs_size, context_size, outputs, playing)
     agent.load_policy(path)
+    if remembers:
+        return Remembering.load(agent, memory_path(path))  # type: ignore[return-value]
     return agent

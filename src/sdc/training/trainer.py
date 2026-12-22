@@ -28,6 +28,7 @@ import numpy as np
 
 from sdc.agents.base import Agent, Transitions
 from sdc.agents.ddqn import DDQN, DDQNSettings
+from sdc.agents.memory import MemorySettings
 from sdc.agents.sac import SAC, SACSettings
 from sdc.paths import runs_dir, tracks_dir
 from sdc.settings import Settings, SettingsError
@@ -120,6 +121,8 @@ class TrainSettings(Settings):
     algorithm: Literal["ddqn", "sac"] = "ddqn"
     # set: train on the GPU with the JAX simulator and SAC (pip install sdc[jax])
     jax: JaxSettings | None = None
+    # set: an LSTM memory beside the driver (agents/memory.py); JAX trainer only
+    memory: MemorySettings | None = None
     env: EnvSettings = field(default_factory=EnvSettings)
     agent: DDQNSettings = field(default_factory=DDQNSettings)
     sac: SACSettings = field(default_factory=SACSettings)
@@ -143,6 +146,8 @@ class TrainSettings(Settings):
         self.env.rewards.check_discount(self.learner.gamma)
         if self.init_from is not None and not self.init_from.strip():
             raise SettingsError("init_from must name a run")
+        if self.memory is not None and (self.jax is None or self.init_from is not None):
+            raise SettingsError("a driver with memory trains with the JAX trainer, from scratch")
 
     @property
     def learner(self) -> DDQNSettings | SACSettings:
@@ -216,6 +221,9 @@ def evaluate(
     laps, crashes, returns, speeds, gs, jerks = [], [], [], [], [], []
     for k, track in enumerate(tracks):
         obs = env.reset(seed=seed + k, track=track)
+        forget = getattr(agent, "forget", None)  # a driver with memory starts each drive empty
+        if forget is not None:
+            forget()
         total, felt, moved = np.zeros(cars), np.zeros(cars), np.zeros(cars)
         finished = np.zeros(cars, dtype=bool)
         track_laps, ends = np.zeros(cars), [""] * cars
@@ -230,6 +238,8 @@ def evaluate(
             if recorder is not None:
                 recorder.record(env, controls, ~finished)
             out = env.step(controls)
+            if forget is not None:
+                forget(out.terminated | out.truncated)
             total += np.where(finished, 0, out.reward)
             felt += np.where(finished, 0, out.terms[:, rewards.G_FORCE])
             moved += np.where(finished, 0, out.terms[:, rewards.JERK])
