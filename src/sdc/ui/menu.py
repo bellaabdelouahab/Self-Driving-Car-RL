@@ -93,6 +93,9 @@ class BottomMenu:
         self.size, self.ui = (0.0, 0.0), 1.0
         self.pixel_ratio = 1.0  # framebuffer pixels per window pixel, for clipping panels
         self.keep_clear: Rect | None = None  # e.g. the HUD: a tall panel moves aside for it
+        # while this says so the open panel stays: clicks outside it and Esc go to the world,
+        # e.g. the track tools while drawing
+        self.pinned: Callable[[], bool] = lambda: False
         self.batch: Any = None
         self.group: Any = None
 
@@ -149,6 +152,8 @@ class BottomMenu:
         clear = self.keep_clear
         if clear is not None and y + h > clear.y and x < clear.x + clear.w and clear.x < x + w:
             x = max(x, min(clear.x + clear.w + GAP * ui, width - w - PAD * ui))
+        if self.pinned():  # out of the way of whatever it's pinned for, in the top right
+            x, y = width - w - PAD * ui, height - h - PAD * ui
         panel.place(x, y, w, h, ui)
 
     def build(self, batch: Any, group: Any) -> None:
@@ -175,7 +180,7 @@ class BottomMenu:
         if symbol == KEY_H and "Help" in [t.name for t in self.tabs]:
             self.toggle(self.index("Help"))
             return True
-        if symbol == KEY_ESCAPE and self.open is not None:
+        if symbol == KEY_ESCAPE and self.open is not None and not self.pinned():
             self.close()
             return True
         return False
@@ -216,8 +221,8 @@ class BottomMenu:
                     self.pressed.set_state(pressed=True)
                     self.pressed.press(x, y)
                 return True
-        if panel is not None:  # a click outside closes the panel, and that's all it does
-            self.close()
+        if panel is not None and not self.pinned():
+            self.close()  # a click outside closes the panel, and that's all it does
             return True
         return False
 
