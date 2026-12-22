@@ -4,13 +4,14 @@ import numpy as np
 import pytest
 
 from sdc.settings import SettingsError
-from sdc.sim.car import Car
-from sdc.sim.env import BatchedEnv, EnvSettings
-from sdc.sim.lidar import LidarSettings
-from sdc.sim.obstacles import ObstacleSettings, lay_obstacles
-from sdc.sim.safety import SafetySettings, clearance, guard
-from sdc.sim.track import Track, TrackSpec
-from sdc.sim.track_gen import TrackPool
+from sdc.simulator.car import Car
+from sdc.simulator.env import BatchedEnv
+from sdc.simulator.lidar import LidarSettings
+from sdc.simulator.obstacles import ObstacleSettings, lay_obstacles
+from sdc.simulator.random_tracks import TrackPool
+from sdc.simulator.safety_brake import SafetySettings, clearance, guard
+from sdc.simulator.settings import EnvSettings
+from sdc.simulator.track import Track, TrackSpec
 
 LANE = Track(
     TrackSpec(
@@ -43,9 +44,9 @@ def test_obstacles_are_walls_the_track_never_had():
     env.reset()
     car = env.state.subset(np.ones(1, bool))
     ahead = [car.x[0] + 1.5 * np.cos(car.yaw[0]), car.y[0] + 1.5 * np.sin(car.yaw[0]), 0.3]
-    nose = len(env.lidar.angles) // 2  # the two middle beams look straight ahead
-    clear = env.lidar.scan(track, car)[0, nose - 1 : nose + 1]
-    blocked = env.lidar.scan(track, car, discs=np.array([ahead]))[0, nose - 1 : nose + 1]
+    nose = len(env.senses.lidar.angles) // 2  # the two middle beams look straight ahead
+    clear = env.senses.lidar.scan(track, car)[0, nose - 1 : nose + 1]
+    blocked = env.senses.lidar.scan(track, car, discs=np.array([ahead]))[0, nose - 1 : nose + 1]
     assert (blocked < 1.5).all() and (blocked < clear).all()
 
 
@@ -125,8 +126,9 @@ def test_the_guard_brakes_as_hard_as_the_stop_needs():
 
 
 def test_a_shielded_run_trains_and_resumes(tmp_path):
-    from sdc.agents.sac import SACSettings
-    from sdc.training.trainer import Trainer, TrainSettings
+    from sdc.drivers.sac import SACSettings
+    from sdc.training.settings import TrainSettings
+    from sdc.training.trainer import Trainer
 
     settings = TrainSettings(
         algorithm="sac",

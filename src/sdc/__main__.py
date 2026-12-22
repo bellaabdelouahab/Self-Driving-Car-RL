@@ -11,7 +11,7 @@ from sdc.paths import data_dir
 THEME_NAMES = ("circuit", "street", "rally", "night")
 
 if TYPE_CHECKING:
-    from sdc.training.trainer import TrainSettings
+    from sdc.training.settings import TrainSettings
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -36,7 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     drive = commands.add_parser("drive", help="drive a car yourself (arrows, Space)")
     drive.add_argument("run", nargs="?", help="a run whose policy drives the other cars")
     drive.add_argument("--cars", type=int, help="cars (default 1, or 2 with a run)")
-    for p in (view, drive):  # names as in ui/themes.py, listed here so --help stays fast
+    for p in (view, drive):  # names as in app/themes.py, listed here so --help stays fast
         p.add_argument("--theme", choices=THEME_NAMES, default="circuit", help="track look")
     commands.add_parser("runs", help="list the runs in the data folder")
     replay = commands.add_parser("replay", help="watch a run's recorded evaluation drives")
@@ -72,7 +72,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def train(run: str, transitions: int | None, settings_file: str | None) -> None:
     from sdc.paths import runs_dir
-    from sdc.training.trainer import Trainer, TrainSettings
+    from sdc.training.settings import TrainSettings
+    from sdc.training.trainer import Trainer
 
     folder = runs_dir() / run
     settings = None
@@ -82,9 +83,9 @@ def train(run: str, transitions: int | None, settings_file: str | None) -> None:
             settings = settings.replace(transitions=transitions)
     chosen = settings or TrainSettings.load(folder / "settings.json")
     if chosen.jax is not None:
-        from sdc.jax.training.trainer import JaxTrainer
+        from sdc.gpu.trainer import GpuTrainer
 
-        jax_trainer = JaxTrainer(folder, settings)
+        jax_trainer = GpuTrainer(folder, settings)
         print(f"training {run} in {folder} with JAX on {jax_device()}")
         try:
             jax_trainer.run()
@@ -112,7 +113,7 @@ def jax_device() -> str:
 def run_settings(run: str | None) -> TrainSettings | None:
     """A run's settings, so its policy drives the car and physics it learned with."""
     from sdc.paths import runs_dir
-    from sdc.training.trainer import TrainSettings
+    from sdc.training.settings import TrainSettings
 
     saved = runs_dir() / run / "settings.json" if run else None
     return TrainSettings.load(saved) if saved is not None and saved.exists() else None
@@ -136,7 +137,7 @@ def replay(run: str, at: int | None) -> int:
     info = read_run(runs_dir() / run)
     recorded = info.recorded()
     if not recorded:
-        print(f"{run} has no recorded drives (runs record them from Phase 7 on)")
+        print(f"{run} has no recorded drives (older versions didn't record them)")
         return 1
     if at is None:
         scores = {int(row["transitions"]): row["laps"] for row in info.evals}
@@ -144,7 +145,7 @@ def replay(run: str, at: int | None) -> int:
     elif at not in recorded:
         print(f"no recording at {at:,}; there are: {', '.join(f'{t:,}' for t in recorded)}")
         return 1
-    from sdc.ui.viewer import watch
+    from sdc.app.launch import watch
 
     watch(None, run_settings=run_settings(run), replay=(info, at))
     return 0
@@ -158,8 +159,8 @@ def cloud_worker(
     import subprocess
     from pathlib import Path
 
-    from sdc.cloud.worker import REPO
     from sdc.settings import SettingsError
+    from sdc.training.kaggle_worker import REPO
 
     def git(*args: str) -> bytes:
         return subprocess.run(["git", *args], capture_output=True, check=True).stdout
@@ -168,10 +169,10 @@ def cloud_worker(
     if len(names) != len(settings):
         raise SettingsError("give one --run per settings file, or none")
     sha = git("rev-parse", commit).decode().strip()
-    worker = git("show", f"{sha}:src/sdc/cloud/worker.py")
+    worker = git("show", f"{sha}:src/sdc/training/kaggle_worker.py")
     for path in settings:
         git("cat-file", "-e", f"{sha}:{path}")  # the worker fetches them from there
-    url = f"https://raw.githubusercontent.com/{REPO}/{sha}/src/sdc/cloud/worker.py"
+    url = f"https://raw.githubusercontent.com/{REPO}/{sha}/src/sdc/training/kaggle_worker.py"
     args = ["--commit", sha]
     for path, name in zip(settings, names, strict=True):
         args += ["--settings", path, "--run", name]
@@ -192,8 +193,8 @@ def cloud_kaggle(args: argparse.Namespace) -> int:
     """Push to Kaggle once; with --wait, follow it and import what it trained."""
     from pathlib import Path
 
-    from sdc.cloud import kaggle
     from sdc.paths import data_dir, runs_dir
+    from sdc.training import kaggle
     from sdc.training.library import import_run
 
     _, url, digest, worker_args = cloud_worker(args.settings, args.run, args.commit)
@@ -224,9 +225,10 @@ def bench(cars: int, seconds: float, train: bool = False) -> None:
 
     import numpy as np
 
-    from sdc.sim.car import Car
-    from sdc.sim.env import BatchedEnv, EnvSettings
-    from sdc.sim.track_gen import TrackPool
+    from sdc.simulator.car import Car
+    from sdc.simulator.env import BatchedEnv
+    from sdc.simulator.random_tracks import TrackPool
+    from sdc.simulator.settings import EnvSettings
 
     env = BatchedEnv(Car.builtin(), TrackPool(4, seed=0), EnvSettings(cars=cars), seed=0)
     env.reset()
@@ -252,9 +254,9 @@ def bench_updates(obs_size: int, context_size: int, seconds: float) -> None:
     import numpy as np
     import tensorflow as tf
 
-    from sdc.agents.base import Transitions
-    from sdc.agents.sac import SAC, SACSettings
-    from sdc.sim.rewards import TERMS
+    from sdc.drivers.base import Transitions
+    from sdc.drivers.sac import SAC, SACSettings
+    from sdc.simulator.rewards import TERMS
 
     agent = SAC(obs_size, context_size, SACSettings(replay_size=10_000))
     rng = np.random.default_rng(0)
@@ -264,7 +266,7 @@ def bench_updates(obs_size: int, context_size: int, seconds: float) -> None:
         return rng.standard_normal((n, *shape)).astype(np.float32)
 
     stop = np.zeros(n, bool)
-    agent.add(
+    agent.remember(
         Transitions(
             rand(obs_size),
             rand(context_size),
@@ -279,10 +281,10 @@ def bench_updates(obs_size: int, context_size: int, seconds: float) -> None:
     device = "GPU" if tf.config.list_physical_devices("GPU") else "CPU"
     # the trainer asks for a few steps per env step; a bigger chunk shows the call overhead
     for steps in (4, 32):
-        agent.update(keep, steps)  # compile
+        agent.learn(keep, steps)  # compile
         updates, start = 0, time.perf_counter()
         while (elapsed := time.perf_counter() - start) < seconds:
-            agent.update(keep, steps)
+            agent.learn(keep, steps)
             updates += steps
         print(
             f"SAC updates on the {device}, {steps} per call: {updates / elapsed:,.0f}/s, enough "
@@ -310,9 +312,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "view":
         from pathlib import Path
 
+        from sdc.app.launch import watch
         from sdc.paths import runs_dir
-        from sdc.training.trainer import TrainSettings
-        from sdc.ui.viewer import watch
+        from sdc.training.settings import TrainSettings
 
         policy = runs_dir() / args.run / "best.keras" if args.run else None
         shot = Path(args.screenshot) if args.screenshot else None
@@ -329,8 +331,8 @@ def main(argv: list[str] | None = None) -> int:
             theme=args.theme,
         )
     elif args.command == "drive":
+        from sdc.app.launch import watch
         from sdc.paths import runs_dir
-        from sdc.ui.viewer import watch
 
         policy = runs_dir() / args.run / "best.keras" if args.run else None
         cars = args.cars or (2 if args.run else 1)

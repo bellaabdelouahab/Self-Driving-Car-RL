@@ -1,10 +1,10 @@
 import numpy as np
 import pytest
 
+from sdc.app.track_drawing import Stroke
 from sdc.paths import tracks_dir
 from sdc.settings import SettingsError
 from sdc.training.trainer import Trainer
-from sdc.ui.editor import Stroke
 from test_ddqn import tiny_run
 
 

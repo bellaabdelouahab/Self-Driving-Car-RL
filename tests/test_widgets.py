@@ -1,26 +1,13 @@
 import numpy as np
 import pytest
 
-from sdc.ui.hud import LapTimer, lap_time
-from sdc.ui.input import InputRouter
-from sdc.ui.menu import KEY_1, KEY_ESCAPE, KEY_H, BottomMenu, Tab
-from sdc.ui.panels import GOALS
-from sdc.ui.welcome import Welcome
-from sdc.ui.widgets import (
-    PAD,
-    ROW,
-    Button,
-    Choice,
-    Collapsible,
-    Column,
-    Cycle,
-    Label,
-    Rect,
-    Row,
-    Slider,
-    Switch,
-    Toggle,
-)
+from sdc.app.clicks import InputRouter
+from sdc.app.hud import LapTimer, lap_time
+from sdc.app.layout import Collapsible, Column, Row, Switch
+from sdc.app.menu import KEY_1, KEY_ESCAPE, KEY_H, BottomMenu, Tab
+from sdc.app.panels import GOALS
+from sdc.app.welcome import Welcome
+from sdc.app.widgets import PAD, ROW, Button, Choice, Label, Rect, Slider, Toggle
 
 
 def test_rect_contains_its_edges_once():
@@ -58,17 +45,12 @@ def test_row_shares_width_and_hit_finds_the_child():
     assert Column(Label("text")).hit(1, 1) is None  # labels don't take clicks
 
 
-def test_toggle_cycle_and_slider():
+def test_toggle_and_slider():
     seen = []
     t = Toggle("x", on_change=seen.append)
     t.press(0, 0)
     t.press(0, 0)
     assert seen == [True, False]
-
-    c = Cycle("Speed", ["1x", "4x", "max"], on_change=seen.append)
-    for _ in range(3):
-        c.press(0, 0)
-    assert seen[-3:] == [1, 2, 0] and c.caption().startswith("Speed: 1x")
 
     s = Slider("crash", 0.0, 20.0, 10.0, seen.append, step=0.5)
     s.place(0, 0, 200, ROW, 1.0)

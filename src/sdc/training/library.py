@@ -1,4 +1,4 @@
-"""The episode library (design section 11): what each evaluation drove, and the runs on disk.
+"""The episode library: what each evaluation drove, and the runs on disk.
 
 Every evaluation saves its episodes to `episodes/<transitions>.npz` in the run folder: the
 track, and per step each car's state, controls and laps so far. States are stored, not just
@@ -19,8 +19,8 @@ from typing import Any
 import numpy as np
 
 from sdc.settings import SettingsError
-from sdc.sim.env import BatchedEnv
-from sdc.sim.track import Track, TrackSpec
+from sdc.simulator.env import BatchedEnv
+from sdc.simulator.track import Track, TrackSpec
 
 # per step and car; laps is progress so far over the track length
 # trained drivers that ship with the package, so there's something to watch from the start
@@ -141,6 +141,15 @@ class RunInfo:
         folder = self.folder / "episodes"
         found = (int(p.name.split(".")[0]) for p in folder.glob("*.npz") if p.stem.isdigit())
         return sorted(found)
+
+    @property
+    def has_driver(self) -> bool:
+        return (self.folder / "best.keras").exists()
+
+    def best_recording(self) -> int | None:
+        """The transitions of its best exam that was recorded."""
+        laps = {int(row["transitions"]): row["laps"] for row in self.evals}
+        return max(self.recorded(), key=lambda at: laps.get(at, -1.0), default=None)
 
     def episodes_at(self, transitions: int) -> Path:
         return self.folder / "episodes" / f"{transitions}.npz"

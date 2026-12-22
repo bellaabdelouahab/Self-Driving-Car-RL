@@ -4,9 +4,9 @@ import math
 import numpy as np
 import pytest
 
-from sdc.sim.car import Car, CarProfile
-from sdc.sim.collision import crashed, outline_samples, outline_world
-from sdc.sim.physics import (
+from sdc.simulator.car import Car, CarProfile
+from sdc.simulator.collision import crashed, outline_samples, outline_world
+from sdc.simulator.physics import (
     CarState,
     Controls,
     drift_params,
@@ -14,7 +14,7 @@ from sdc.sim.physics import (
     step_drift,
     step_grip,
 )
-from sdc.sim.track import Track, TrackSpec
+from sdc.simulator.track import Track, TrackSpec
 
 DT = 0.005
 P = CarProfile(id="test").params()
@@ -305,8 +305,8 @@ def test_tyres_build_slip_over_distance():
 
 
 def test_low_grip_patches():
-    from sdc.sim.surface import SurfaceSettings, grip_at, patches
-    from sdc.sim.track_gen import TrackPool
+    from sdc.simulator.random_tracks import TrackPool
+    from sdc.simulator.slippery_patches import SurfaceSettings, grip_at, patches
 
     track = TrackPool(1, seed=3).tracks[0]
     s = SurfaceSettings(patches_per_10m=2.0)

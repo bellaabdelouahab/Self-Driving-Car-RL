@@ -4,16 +4,18 @@ drive the same, and can seed new runs."""
 import numpy as np
 import pytest
 
-from sdc.agents.base import Transitions
-from sdc.agents.ddqn import DDQN, DDQNSettings
-from sdc.agents.nets import widen_columns, widen_rows
-from sdc.agents.policy import load_player
-from sdc.agents.sac import SAC, SACSettings
+from sdc.drivers.base import Transitions
+from sdc.drivers.ddqn import DDQN, DDQNSettings
+from sdc.drivers.load import load_player
+from sdc.drivers.networks import widen_columns, widen_rows
+from sdc.drivers.sac import SAC, SACSettings
 from sdc.paths import runs_dir
 from sdc.settings import SettingsError
-from sdc.sim import rewards
-from sdc.sim.env import DISCRETE_ACTIONS, EnvSettings
-from sdc.training.trainer import Trainer, TrainSettings
+from sdc.simulator import rewards
+from sdc.simulator.env import DISCRETE_ACTIONS
+from sdc.simulator.settings import EnvSettings
+from sdc.training.settings import TrainSettings
+from sdc.training.trainer import Trainer
 
 OBS = 3
 NEW = 2 + len(rewards.TERMS)  # car part, drift flag, weights
@@ -55,10 +57,10 @@ def old_sac(tmp_path):
     agent = SAC(OBS, OLD, s, seed=3)
     old_ctx, _ = contexts(64)
     terms = np.random.default_rng(2).normal(size=(64, len(rewards.TERMS)))
-    action = agent.act(obs(64), old_ctx)
+    action = agent.choose_action(obs(64), old_ctx)
     agent.replay.add(Transitions(obs(64), old_ctx, action, terms, obs(64, 5), np.zeros(64, bool)))
     agent.transitions = 64
-    agent.update(default_weights, steps=2)  # so the optimiser's moments aren't all 0
+    agent.learn(default_weights, steps=2)  # so the optimiser's moments aren't all 0
     for net in (agent.actor, *agent.critics):  # trained, so no weights are left at zero
         net.set_weights([w + 0.01 for w in net.get_weights()])
     agent.save_state(tmp_path / "state")
@@ -73,8 +75,8 @@ def test_old_sac_checkpoint_resumes_unchanged(tmp_path):
     new.load_state(tmp_path / "state")
     old_ctx, new_ctx = contexts(20, seed=4)
     o = obs(20, seed=6)
-    assert new.act(o, new_ctx, deterministic=True) == pytest.approx(
-        old.act(o, old_ctx, deterministic=True), abs=1e-6
+    assert new.choose_action(o, new_ctx, deterministic=True) == pytest.approx(
+        old.choose_action(o, old_ctx, deterministic=True), abs=1e-6
     )
     a = np.random.default_rng(7).uniform(-1, 1, (20, 3)).astype(np.float32)
     for k in range(2):
@@ -90,7 +92,7 @@ def test_old_sac_checkpoint_resumes_unchanged(tmp_path):
     assert new.replay.size == 64 and new.replay.context.shape[1] == NEW
     assert not new.replay.context[:64, OLD:].any() and not new.replay.terms[:64, -2:].any()
     assert new.updates == old.updates and new.alpha == pytest.approx(old.alpha)
-    new.update(default_weights)  # and it learns on
+    new.learn(default_weights)  # and it learns on
 
 
 def test_old_sac_policy_plays_with_the_new_context(tmp_path):
@@ -99,14 +101,14 @@ def test_old_sac_policy_plays_with_the_new_context(tmp_path):
     assert isinstance(player, SAC) and player.context_size == OLD
     old_ctx, new_ctx = contexts(20, seed=4)
     o = obs(20, seed=6)
-    same = old.act(o, old_ctx, deterministic=True)
-    assert player.act(o, new_ctx, deterministic=True) == pytest.approx(same, abs=1e-6)
+    same = old.choose_action(o, old_ctx, deterministic=True)
+    assert player.choose_action(o, new_ctx, deterministic=True) == pytest.approx(same, abs=1e-6)
     with pytest.raises(ValueError):
         load_player(tmp_path / "actor.keras", OBS, OLD - 1)
     # and an agent of the new width takes the old policy too
     wide = SAC(OBS, NEW, SACSettings(hidden=(16, 16), replay_size=10, batch_size=1))
     wide.load_policy(tmp_path / "actor.keras")
-    assert wide.act(o, new_ctx, deterministic=True) == pytest.approx(same, abs=1e-6)
+    assert wide.choose_action(o, new_ctx, deterministic=True) == pytest.approx(same, abs=1e-6)
 
 
 def test_old_ddqn_checkpoint_and_policy_load_unchanged(tmp_path):
@@ -115,7 +117,7 @@ def test_old_ddqn_checkpoint_and_policy_load_unchanged(tmp_path):
     old_ctx, new_ctx = contexts(32)
     terms = np.zeros((32, len(rewards.TERMS)))
     batch = Transitions(obs(32), old_ctx, np.zeros(32, int), terms, obs(32, 2), np.zeros(32, bool))
-    old.add(batch)
+    old.remember(batch)
     old.save_state(tmp_path / "state")
     drop_new_terms(tmp_path / "state")
     old.save_policy(tmp_path / "policy.keras")
@@ -131,7 +133,9 @@ def test_old_ddqn_checkpoint_and_policy_load_unchanged(tmp_path):
 
     player = load_player(tmp_path / "policy.keras", OBS, NEW)
     assert isinstance(player, DDQN) and player.context_size == OLD
-    assert (player.act(o, new_ctx, True) == old.act(o, old_ctx, True)).mean() > 0.9  # epsilon
+    assert (
+        player.choose_action(o, new_ctx, True) == old.choose_action(o, old_ctx, True)
+    ).mean() > 0.9  # epsilon
     q = player._q(np.hstack([o, old_ctx])).numpy()
     assert q == pytest.approx(old.policy(x_old).numpy(), abs=1e-6)
 
@@ -170,8 +174,8 @@ def test_a_new_run_starts_from_an_old_racer(tmp_path, monkeypatch):
     o = np.random.default_rng(2).normal(size=(10, n_obs)).astype(np.float32)
     ctx = np.random.default_rng(3).normal(size=(10, old_ctx)).astype(np.float32)
     wide = widen_columns(ctx, sizes.context_size)
-    same = racer.act(o, ctx, deterministic=True)
-    assert agent.act(o, wide, deterministic=True) == pytest.approx(same, abs=1e-6)
+    same = racer.choose_action(o, ctx, deterministic=True)
+    assert agent.choose_action(o, wide, deterministic=True) == pytest.approx(same, abs=1e-6)
     a = np.zeros((10, 3), np.float32)
     for old, new in zip(racer.critics + racer.targets, agent.critics + agent.targets, strict=True):
         assert new(np.hstack([o, wide, a])).numpy() == pytest.approx(

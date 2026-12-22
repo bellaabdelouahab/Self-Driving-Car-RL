@@ -5,9 +5,10 @@ import numpy as np
 import pytest
 
 from sdc.__main__ import main
-from sdc.agents.ddqn import DDQNSettings
+from sdc.app.playback import PAUSE_AT_END, Playback
+from sdc.drivers.ddqn import DDQNSettings
 from sdc.settings import SettingsError
-from sdc.sim.env import EnvSettings
+from sdc.simulator.settings import EnvSettings
 from sdc.training.library import (
     import_run,
     install_builtin,
@@ -15,8 +16,8 @@ from sdc.training.library import (
     load_episodes,
     read_run,
 )
-from sdc.training.trainer import Trainer, TrainSettings
-from sdc.ui.playback import PAUSE_AT_END, Playback
+from sdc.training.settings import TrainSettings
+from sdc.training.trainer import Trainer
 
 
 @pytest.fixture(scope="module")
@@ -157,10 +158,10 @@ def test_evaluation_drives_can_outlast_training_episodes(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("name, laps", [("racer", 8), ("all-rounder", 6.5), ("steady", 5.5)])
 def test_the_builtin_drivers_install_once_and_drive(tmp_path, name, laps):
-    from sdc.agents.policy import load_player
-    from sdc.sim.car import Car
-    from sdc.sim.env import BatchedEnv
-    from sdc.sim.track_gen import TrackPool
+    from sdc.drivers.load import load_player
+    from sdc.simulator.car import Car
+    from sdc.simulator.env import BatchedEnv
+    from sdc.simulator.random_tracks import TrackPool
 
     assert install_builtin(tmp_path) == ["all-rounder", "racer", "steady"]
     assert install_builtin(tmp_path) == []
@@ -174,4 +175,4 @@ def test_the_builtin_drivers_install_once_and_drive(tmp_path, name, laps):
         tmp_path / name / "best.keras", env.obs_size, env.context_size, settings.sac
     )
     obs = env.reset()
-    assert player.act(obs, env.context, deterministic=True).shape == (2, 3)
+    assert player.choose_action(obs, env.context, deterministic=True).shape == (2, 3)

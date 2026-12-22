@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# the all-on-GPU trainer (src/sdc/jax); on a CUDA machine install jax[cuda12] instead
+# the all-on-GPU trainer (src/sdc/gpu); on a CUDA machine install jax[cuda12] instead
 jax = ["jax>=0.4.30", "optax>=0.2.3"]
 
 [project.scripts]
@@ -84,12 +84,12 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 # array code on NamedTuples of jax arrays; jax's own types say little more than Array
-module = ["sdc.jax.*"]
+module = ["sdc.gpu.*"]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 disallow_untyped_calls = false
 disable_error_code = ["misc", "attr-defined"]
 
 [[tool.mypy.overrides]]
-module = ["sdc.ui.*"]
+module = ["sdc.app.*"]
 disallow_subclassing_any = false  # pyglet has no type hints

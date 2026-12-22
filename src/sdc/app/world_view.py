@@ -1,0 +1,263 @@
+"""Draws the world: the track, what stands on it, the cars and what they sense.
+
+Places are in metres in the simulator and in pixels on screen; the camera converts.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from typing import Any
+
+import numpy as np
+import pyglet
+from PIL import Image, ImageFilter
+from pyglet import shapes
+from pyglet.math import Mat4, Vec3
+
+from sdc.app.camera import Camera
+from sdc.app.props import (
+    image_scale,
+    pick,
+    prop_image,
+    shadow_image,
+    shadow_offset,
+    walking_frame,
+)
+from sdc.app.scene import Scene
+from sdc.app.themes import Theme, bake
+from sdc.app.widgets import ACCENT
+from sdc.simulator.car import Car
+from sdc.simulator.env import BatchedEnv
+from sdc.simulator.geometry import Array
+from sdc.simulator.track import Track
+
+BEAM = (80, 220, 255)
+SHADOWS = pyglet.graphics.Group(order=0)  # obstacle shadows, under every obstacle
+TRACK_CACHE = 8  # track images kept, so going back to one doesn't redraw it
+
+
+def car_texture(car: Car) -> tuple[pyglet.image.AbstractImage, tuple[float, float, float, float]]:
+    """The car image with a soft shadow, plus the car's own opaque box (x, y, w, h) in image
+    pixels, y up; the shadow lies outside the box, so the footprint is unchanged."""
+    img = Image.open(car.image_path).convert("RGBA")
+    if car.profile.image_forward == "right":
+        img = img.rotate(90, expand=True)
+    pad = max(img.size) // 10
+    padded = Image.new("RGBA", (img.width + 2 * pad, img.height + 2 * pad))
+    padded.paste(img, (pad, pad))
+    img = padded
+    shadow = img.getchannel("A").filter(ImageFilter.GaussianBlur(pad / 3))
+    shadow = shadow.point(lambda a: a * 0.5)
+    alpha = np.asarray(img)[:, :, 3] > car.profile.footprint_alpha * 255
+    under = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    under.putalpha(shadow)
+    img = Image.alpha_composite(under, img)
+    rows, cols = np.nonzero(alpha)
+    h = img.height
+    r0, r1, c0, c1 = int(np.min(rows)), int(np.max(rows)), int(np.min(cols)), int(np.max(cols))
+    box = (c0, h - 1 - r1, c1 - c0 + 1, r1 - r0 + 1)
+    raw = pyglet.image.ImageData(img.width, img.height, "RGBA", img.tobytes(), -img.width * 4)
+    return raw, tuple(float(v) for v in box)  # type: ignore[return-value]
+
+
+def mipmapped(rgba: np.ndarray) -> pyglet.image.Texture:
+    """A texture from (rows, cols, 4) uint8, row 0 at the bottom, with mipmaps."""
+    rows, cols = rgba.shape[:2]
+    # ImageData.get_mipmapped_texture builds the mipmaps before uploading the pixels, which
+    # some drivers refuse; upload first, then build them
+    texture = pyglet.image.ImageData(cols, rows, "RGBA", rgba.tobytes()).get_texture()
+    gl = pyglet.gl
+    gl.glBindTexture(texture.target, texture.id)
+    gl.glGenerateMipmap(texture.target)
+    gl.glTexParameteri(texture.target, gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR_MIPMAP_LINEAR)
+    return texture
+
+
+class WorldView:
+    def __init__(self, car: Car, theme: Theme) -> None:
+        self.theme = theme
+        self.show_sensors = True
+        # track image by (track, theme, slippery patches): texture, origin, metres per pixel
+        self.track_images: dict[tuple[str, ...], tuple[Any, np.ndarray, float]] = {}
+        self.track_batch = pyglet.graphics.Batch()
+        self.prop_batch = pyglet.graphics.Batch()
+        self.props: list[tuple[pyglet.sprite.Sprite, pyglet.sprite.Sprite]] = []  # shadow, prop
+        self.prop_keys: list[tuple[str, int]] = []
+        self.prop_textures: dict[tuple[str, int, bool], Any] = {}
+        self.prop_yaw = np.zeros(0)
+        self.car_batch = pyglet.graphics.Batch()
+        self.cars: list[pyglet.sprite.Sprite] = []
+        self.beams: list[shapes.Line] = []
+        self.hits: list[shapes.Circle] = []
+        # a ring under the watched car, shown when other cars share the track
+        self.ring_batch = pyglet.graphics.Batch()
+        self.ring = shapes.Arc(0, 0, 10, thickness=3, color=ACCENT[:3], batch=self.ring_batch)
+        self.ring.opacity = 200
+        self.use_car(car)
+
+    def use_car(self, car: Car) -> None:
+        self.params = car.params()
+        self.texture, self.box = car_texture(car)
+        bx, by, bw, bh = self.box
+        self.texture.anchor_x, self.texture.anchor_y = int(bx + bw / 2), int(by + bh / 2)
+        for sprite in self.cars:
+            sprite.delete()
+        self.cars = []
+
+    def use_track(self, track: Track, patches: Array) -> None:
+        """Paint the track once, with its slippery patches; every frame just shows the picture."""
+        r, g, b = (c / 255 for c in self.theme.background)
+        pyglet.gl.glClearColor(r, g, b, 1.0)
+        key = (track.spec.content_hash(), self.theme.name, patches.tobytes().hex())
+        if key not in self.track_images:
+            baked = bake(track, self.theme, patches)
+            self.track_images[key] = (mipmapped(baked.rgba), baked.origin, baked.pixel)
+            while len(self.track_images) > TRACK_CACHE:
+                self.track_images.pop(next(iter(self.track_images)))
+        texture, origin, pixel = self.track_images[key]
+        self.track_batch = pyglet.graphics.Batch()
+        self.road = pyglet.sprite.Sprite(texture, batch=self.track_batch)
+        self.road.position = (float(origin[0]), float(origin[1]), 0)
+        self.road.scale = pixel
+
+    def set_sensors(self, on: bool) -> None:
+        self.show_sensors = on
+        for shape in (*self.beams, *self.hits):
+            shape.visible = on
+
+    def draw(
+        self, window: Any, scene: Scene, focus: int, camera: Camera, env: BatchedEnv | None
+    ) -> None:
+        """`env` is where the obstacles are, when the cars on show are in it."""
+        window.view = metres_to_pixels(camera, window.width, window.height)
+        self.track_batch.draw()
+        self._draw_obstacles(env)
+        window.view = Mat4()
+        self._match_cars(scene)
+        self._place_beams(scene, focus, camera)
+        self._place_cars(scene, focus, camera)
+        self.ring_batch.draw()
+        self.car_batch.draw()
+
+    # --- obstacles ---
+
+    def _prop_texture(self, kind: str, variant: int, shadow: bool = False) -> Any:
+        key = (kind, variant, shadow)
+        if key not in self.prop_textures:
+            texture = mipmapped((shadow_image if shadow else prop_image)(kind, variant))
+            texture.anchor_x, texture.anchor_y = texture.width // 2, texture.height // 2
+            self.prop_textures[key] = texture
+        return self.prop_textures[key]
+
+    def _draw_obstacles(self, env: BatchedEnv | None) -> None:
+        """Obstacles as props, sized to the discs the physics collides with. They move and are
+        laid out afresh now and then, so this runs every frame."""
+        discs = env.discs if env is not None else np.zeros((0, 3))
+        self._match_props(len(discs))
+        if env is None:
+            return
+        o = env.settings.obstacles
+        walking = o.speed[1] > 0
+        now = time.monotonic()
+        for slot, k in enumerate(np.argsort(-discs[:, 2], kind="stable")):
+            x, y, r = discs[k]
+            if walking:
+                vx, vy = env.disc_velocity[k]
+                speed = math.hypot(vx, vy)
+                if speed > 1e-6:
+                    self.prop_yaw[k] = math.atan2(vy, vx)
+                key = (walking_frame(now + k, speed, r), int(k) % 5)
+            else:
+                key = (pick(int(k), r, *o.radius, self.theme.props), int(k) % 5)
+            shadow, prop = self.props[slot]
+            if key != self.prop_keys[slot]:
+                prop.image = self._prop_texture(*key)
+                shadow.image = self._prop_texture(*key, shadow=True)
+                self.prop_keys[slot] = key
+            turn, scale = -math.degrees(self.prop_yaw[k]), image_scale(r)
+            dx, dy = shadow_offset(r)
+            prop.update(x=x, y=y, rotation=turn, scale=scale)
+            shadow.update(x=x + dx, y=y + dy, rotation=turn, scale=scale)
+        self.prop_batch.draw()
+
+    def _match_props(self, count: int) -> None:
+        """A shadow and a prop for every obstacle."""
+        while len(self.props) < count:
+            # all shadows first, then the props, biggest first so small ones stay on top
+            slot = len(self.props)
+            shadow = pyglet.sprite.Sprite(
+                self._prop_texture("cone", 0, True), batch=self.prop_batch, group=SHADOWS
+            )
+            group = pyglet.graphics.Group(order=1 + slot)
+            prop = pyglet.sprite.Sprite(
+                self._prop_texture("cone", 0), batch=self.prop_batch, group=group
+            )
+            self.props.append((shadow, prop))
+            self.prop_keys.append(("cone", 0))
+        while len(self.props) > count:
+            for sprite in self.props.pop():
+                sprite.delete()
+            self.prop_keys.pop()
+        if len(self.prop_yaw) != count:
+            self.prop_yaw = np.arange(count, dtype=np.float64) * 2.39996  # fixed scatter
+
+    # --- cars ---
+
+    def _match_cars(self, scene: Scene) -> None:
+        """As many car sprites and sensor beams as the scene has."""
+        while len(self.cars) < scene.n:
+            self.cars.append(pyglet.sprite.Sprite(self.texture, batch=self.car_batch))
+        while len(self.cars) > scene.n:
+            self.cars.pop().delete()
+        if len(self.beams) == len(scene.angles):
+            return
+        for shape in (*self.beams, *self.hits):
+            shape.delete()
+        batch, color = self.car_batch, (*BEAM, 110)
+        self.beams = [
+            shapes.Line(0, 0, 0, 0, thickness=1, color=color, batch=batch) for _ in scene.angles
+        ]
+        self.hits = [shapes.Circle(0, 0, 2.5, color=BEAM, batch=batch) for _ in scene.angles]
+        self.set_sensors(self.show_sensors)
+
+    def _place_beams(self, scene: Scene, focus: int, camera: Camera) -> None:
+        """The LiDAR of the watched car."""
+        origin, ends = scene.beams(focus)
+        x, y = camera.to_screen(origin)
+        for line, hit, (ex, ey) in zip(self.beams, self.hits, camera.to_screen(ends), strict=True):
+            line.x, line.y, line.x2, line.y2 = x, y, ex, ey
+            hit.position = (ex, ey)
+
+    def _place_cars(self, scene: Scene, focus: int, camera: Camera) -> None:
+        _, _, image_width, image_height = self.box  # of the car itself, without its shadow
+        p = self.params
+        screen = camera.to_screen(np.column_stack([scene.x, scene.y]))
+        for k, sprite in enumerate(self.cars):
+            sprite.update(
+                x=screen[k, 0],
+                y=screen[k, 1],
+                # the image faces up and sprites turn clockwise
+                rotation=90 - math.degrees(scene.yaw[k] + camera.angle),
+                scale_x=p.width * camera.scale / image_width,
+                scale_y=p.length * camera.scale / image_height,
+            )
+            # the others are copies of the same driver, faded so the watched one stands out
+            watched = k == focus
+            sprite.opacity = 255 if watched else 85
+            sprite.color = (255, 255, 255) if watched else (150, 165, 190)
+        self.ring.visible = scene.n > 1
+        self.ring.position = (float(screen[focus, 0]), float(screen[focus, 1]))
+        self.ring.radius = float(0.75 * p.length * camera.scale + 4)
+
+
+def metres_to_pixels(camera: Camera, width: int, height: int) -> Mat4:
+    """screen = scale x (world - camera centre) + the middle of the window, turned with it."""
+    middle = Vec3(width / 2, height / 2, 0)
+    centre = Vec3(-float(camera.center[0]), -float(camera.center[1]), 0)
+    return (
+        Mat4.from_translation(middle)
+        @ Mat4.from_rotation(camera.angle, Vec3(0, 0, 1))
+        @ Mat4.from_scale(Vec3(camera.scale, camera.scale, 1))
+        @ Mat4.from_translation(centre)
+    )

@@ -3,13 +3,15 @@ import itertools
 import numpy as np
 import pytest
 
+from sdc.app.keyboard import Keys, keyboard_controls
 from sdc.settings import SettingsError
-from sdc.sim.car import Car
-from sdc.sim.env import DISCRETE_ACTIONS, BatchedEnv, EnvSettings
-from sdc.sim.track import Track, TrackSpec
+from sdc.simulator.car import Car
+from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv
+from sdc.simulator.settings import EnvSettings
+from sdc.simulator.track import Track, TrackSpec
 from sdc.training.demos import DemoRecorder, load_demos, nearest_action
-from sdc.training.trainer import Trainer, TrainSettings
-from sdc.ui.drive import Keys, keyboard_controls
+from sdc.training.settings import TrainSettings
+from sdc.training.trainer import Trainer
 from test_ddqn import tiny_run
 
 

@@ -1,0 +1,649 @@
+"""The app's window: what is on show, and what the menus and keys do.
+
+The user picks a driver, a car and a track, and then watches, drives or trains. The cars on
+show come from one of three places:
+- `env`, the world in this window, driven by the picked driver or by the keyboard
+- `playback`, a recorded drive
+- `training`, a driver learning in its own process
+
+Drawing is in world_view.py, the menus are in panels/, keys and mouse in clicks.py.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import pyglet
+from PIL import Image
+from pyglet.math import Mat4
+
+from sdc.app.camera import Camera
+from sdc.app.clicks import CameraControls, InputRouter, Shortcuts
+from sdc.app.draw_tool import DrawTool
+from sdc.app.hud import HudCard, LapTimer, StatsCard, hud_info
+from sdc.app.keyboard import Keys, Steering
+from sdc.app.live_training import STOP_WAIT, LocalTraining
+from sdc.app.loading import DriverLoader
+from sdc.app.menu import BottomMenu
+from sdc.app.panels import GOALS, all_tabs
+from sdc.app.playback import Playback
+from sdc.app.scene import Scene
+from sdc.app.themes import DEFAULT, get_theme
+from sdc.app.track_drawing import Stroke
+from sdc.app.welcome import Welcome
+from sdc.app.widgets import PAD
+from sdc.app.world_view import WorldView, metres_to_pixels
+from sdc.paths import ensure_dir, runs_dir, tracks_dir
+from sdc.settings import SettingsError
+from sdc.simulator import rewards
+from sdc.simulator.car_condition import Tuning
+from sdc.simulator.env import BatchedEnv
+from sdc.simulator.obstacles import ObstacleSettings
+from sdc.simulator.random_tracks import TrackPool
+from sdc.simulator.rewards import RewardWeights
+from sdc.simulator.track import Track
+from sdc.training.demos import DemoRecorder
+from sdc.training.library import RunInfo, list_runs, read_run
+
+if TYPE_CHECKING:  # TensorFlow takes seconds to load; driving and drawing don't need it
+    from sdc.drivers.base import Agent
+    from sdc.training.settings import TrainSettings
+
+FOLLOW_ZOOM = 4.0  # zoom used when following starts from further out
+CHASE_VIEW = 15.0  # metres of track the window's height shows when the chase view starts
+NO_LIMIT = 1e6  # seconds: someone driving by hand isn't reset for standing still
+MAX_STEP_TIME = 0.012  # seconds of stepping per tick at "max" speed, so the window stays smooth
+
+# what the Track panel can put on the road
+OBSTACLE_KINDS = (
+    ObstacleSettings(),
+    ObstacleSettings(per_10m=0.5),
+    ObstacleSettings(per_10m=0.5, speed=(0.3, 1.0), radius=(0.2, 0.3)),
+)
+
+
+class Window(pyglet.window.Window):
+    def __init__(
+        self,
+        env: BatchedEnv,
+        agent: Agent | None,
+        tracks: list[Track],
+        human: bool = False,
+        train_settings: TrainSettings | None = None,
+        welcome: bool = False,
+        theme: str = DEFAULT,
+    ) -> None:
+        super().__init__(1280, 860, "Self-driving cars", resizable=True)
+        self.env, self.agent, self.tracks, self.human = env, agent, tracks, human
+        # what the user picked
+        self.driver_name = ""  # the run whose driver is at the wheel
+        self.track_index = 0
+        self.tuning = Tuning()  # the Car panel's changes, kept when the env is rebuilt
+        self.speed = 1  # steps per tick, or times real time in training; 0 = flat out
+        self.paused = False
+        self.focus = 0  # the car we watch
+        self.ui_setting = 1.0
+        # training a new driver
+        self.train_settings = train_settings
+        self.goal: RewardWeights = GOALS["Race"][0]
+        self.train_tracks_mode = 0  # see set_train_tracks
+        self.training: LocalTraining | None = None
+        # other places cars can come from
+        self.playback: Playback | None = None
+        self.loader = DriverLoader()
+        self.recorder: DemoRecorder | None = None
+        # one line per panel about how the last thing went
+        self.driver_status = self.drive_status = self.train_status = self.track_status = ""
+
+        self.keys = pyglet.window.key.KeyStateHandler()
+        self.push_handlers(self.keys)
+        self.steering = Steering()
+        self.sim_time = 0.0  # seconds driven here, for lap times
+        self.lap_timer = LapTimer()
+        self.camera = Camera(self.width, self.height)
+        self.world = WorldView(env.car, get_theme(theme))
+        self._start_here()
+
+        self.draw_tool = DrawTool(self)
+        self.menu = BottomMenu(all_tabs(self))
+        self.menu.pinned = lambda: self.draw_tool.active  # the track tools stay while drawing
+        self.hud = HudCard()
+        self.train_card = StatsCard("Training", 5)
+        self.ui_batch = pyglet.graphics.Batch()
+        self.top_batch = pyglet.graphics.Batch()  # the welcome screen, over everything
+        self.welcome = Welcome(
+            [
+                ("Watch the AI drive", "a car that taught\nitself to race", self.watch),
+                ("Drive yourself", "arrow keys and Space", self.drive),
+                ("Train a new driver", "pick a goal, watch\nit learn", self.train),
+                ("Build a track", "draw one, or get\na random one", self.build_track),
+            ],
+            on_close=self._layout_ui,
+        )
+        self.welcome.visible = welcome
+        self.hand_cursor = False
+        self.router = InputRouter(
+            self.welcome, self.menu, self.draw_tool, CameraControls(self), Shortcuts(self)
+        )
+        self._layout_ui(rebuild=True)
+        pyglet.clock.schedule_interval(self.tick, env.agent_dt)
+        pyglet.clock.schedule_interval(self.animate, 1 / 60)
+
+    # --- what the user can do: the welcome screen, and Watch, Drive and Train in the menu ---
+
+    def watch(self) -> None:
+        """Let the picked driver drive, or the first in the list if none is picked yet."""
+        self.set_human(False)
+        self.menu.show("Watch")
+        if self.agent is None and self.playback is None and not self.loader.name:
+            ready = [r for r in list_runs(runs_dir()) if r.has_driver]
+            if ready:
+                run = next((r for r in ready if r.name == "racer"), ready[0])
+                recorded = run.best_recording()
+                if recorded is not None:  # something to see while it loads
+                    self.watch_recording(run, recorded)
+                self.pick_driver(run)
+
+    def drive(self) -> None:
+        self.set_human(True)
+        if self.human:
+            self.menu.close()  # it would cover the car
+        else:
+            self.menu.show("Drive")  # says why not
+
+    def train(self) -> None:
+        self.menu.show("Train")
+
+    def build_track(self) -> None:
+        self.menu.show("Track")
+
+    # --- the driver ---
+
+    def pick_driver(self, run: RunInfo) -> None:
+        """Put a trained driver at the wheel, in the car it learned with."""
+        if self.training is not None:
+            self.driver_status = "stop training to change the driver"
+        elif not run.has_driver:
+            self.driver_status = f"{run.name} has no saved driver yet"
+        elif not self.loader.name:
+            self.driver_status = f"loading {run.name}..."
+            self.loader.start(run, self.tracks[self.track_index], self.env.n)
+
+    def _take_driver(self) -> None:
+        """Swap the driver in once it has loaded."""
+        loaded = self.loader.take()
+        if loaded is None or self.training is not None:
+            return
+        if isinstance(loaded, str):
+            self.driver_status = loaded
+            return
+        self.set_recording(False)
+        self.playback, self.human, self.driver_status = None, False, ""
+        self.agent, self.driver_name, self.env = loaded.agent, loaded.name, loaded.env
+        self.world.use_car(self.env.car)
+        self._start_here()
+
+    def watch_recording(self, run: RunInfo, transitions: int) -> None:
+        """Replay what `run` drove in its exam at `transitions`."""
+        if self.training is not None:
+            self.driver_status = "stop training to watch a replay"
+            return
+        try:
+            self.playback = Playback(run, transitions)
+        except (OSError, ValueError, KeyError) as e:
+            self.driver_status = f"can't read that replay: {e}"[:70]
+            return
+        self.set_recording(False)
+        self.human, self.driver_status, self.focus = False, "", 0
+        self._show(self.playback.scene())
+
+    def stop_playback(self) -> None:
+        if self.playback is not None:
+            self.playback = None
+            self._show(Scene.from_env(self.env, np.zeros(self.env.n)))
+
+    # --- the car ---
+
+    def set_tuning(self, tuning: Tuning) -> None:
+        self.tuning = tuning
+        self.env.tune(tuning)
+
+    def set_drift(self, on: bool) -> None:
+        """Tyres that slide, and a handbrake that locks the rear."""
+        self.env.settings = self.env.settings.replace(drift=on)
+        self.env.car_drift[:] = on
+
+    def set_cars(self, n: int) -> None:
+        """How many copies share the track here. Training uses its own number."""
+        if self.training is None and n != self.env.n:
+            self._rebuild_env(cars=n)
+
+    # --- the track ---
+
+    def next_track(self) -> None:
+        if self.playback is not None:
+            self.playback.next_track()
+            self._show(self.playback.scene())
+        else:
+            self.show_track((self.track_index + 1) % len(self.tracks))
+
+    def show_track(self, index: int) -> None:
+        if self.training is not None or self.playback is not None or self.draw_tool.active:
+            return  # the trainer picks its tracks
+        self.track_index = index
+        self._start_here()
+
+    def generate_track(self) -> None:
+        seed = int(time.time() * 1000) % 1_000_000
+        self.tracks.append(TrackPool(1, seed=seed).tracks[0])
+        self.stop_playback()
+        self.show_track(len(self.tracks) - 1)
+
+    def set_theme(self, name: str) -> None:
+        self.world.theme = get_theme(name)
+        self._show_track()
+
+    def set_obstacles(self, kind: int) -> None:
+        """0: a clear track, 1: cones, tyres and the like standing on it, 2: people walking."""
+        if self.training is None:
+            self._rebuild_env(obstacles=OBSTACLE_KINDS[kind])
+
+    def start_drawing(self, stroke: Stroke | None = None) -> None:
+        if self.training is not None:
+            self.track_status = "stop training to draw"
+            return
+        self.stop_playback()
+        self.camera.following = False
+        self.draw_tool.start(stroke)
+        self.track_status = ""
+        self.menu.show("Track")  # its drawing tools: undo, close the loop, save
+
+    def continue_drawing(self) -> None:
+        """Carry on from the end of the track on show, if it's open."""
+        try:
+            stroke = Stroke.continue_from(self.scene.track.spec)
+        except ValueError as e:
+            self.track_status = str(e)
+            return
+        self.start_drawing(stroke)
+
+    def cancel_drawing(self) -> None:
+        self.draw_tool.stop()
+        self.track_status = "drawing dropped"
+
+    def finish_drawing(self) -> None:
+        """Save the drawing as a track and put the cars on it."""
+        stroke = self.draw_tool.stroke
+        if stroke is None:
+            return
+        name = time.strftime("drawn-%Y%m%d-%H%M%S")
+        try:
+            spec = stroke.to_spec(name)
+            track = Track(spec)
+        except (ValueError, SettingsError) as e:
+            self.track_status = f"can't use it yet: {e}"[:70]
+            return
+        spec.save(ensure_dir(tracks_dir()) / f"{name}.track.json")
+        self.draw_tool.stop()
+        self.tracks.append(track)
+        self.show_track(len(self.tracks) - 1)
+        kind = "loop" if spec.closed else "open track"
+        self.track_status = f"saved {kind} {name}, {track.length:.0f} m"
+
+    # --- watching and driving ---
+
+    def set_human(self, on: bool) -> None:
+        """You drive car 1 with the arrow keys."""
+        if on and self.training is not None:
+            self.drive_status = "stop training to drive"
+            return
+        self.human = on
+        if on:
+            self.stop_playback()
+            self.focus = 0
+            self.chase(True)
+            # no reset for standing still or taking your time
+            env = self.env
+            env.settings = env.settings.replace(stall_seconds=NO_LIMIT, episode_seconds=NO_LIMIT)
+        else:
+            self.set_recording(False)
+
+    def set_recording(self, on: bool) -> None:
+        """Record your drive; turning it off saves it to the demos folder."""
+        if on:
+            self.set_human(True)
+            self.recorder = DemoRecorder()
+        elif self.recorder is not None:
+            recorder, self.recorder = self.recorder, None
+            self.drive_status = "nothing recorded"
+            if len(recorder):
+                self.drive_status = f"saved {len(recorder)} steps as {recorder.save().stem}"
+
+    def set_paused(self, on: bool) -> None:
+        self.paused = on
+        if self.training is not None:
+            self.training.pause(on)
+
+    def set_speed(self, speed: int) -> None:
+        self.speed = speed
+        if self.training is not None:
+            self.training.set_speed(speed)
+
+    def next_car(self) -> None:
+        self.focus = (self.focus + 1) % self.scene.n
+
+    def pick_car(self, x: float, y: float) -> bool:
+        """Watch the car under the cursor, if there is one."""
+        sc = self.shown()
+        if sc.n < 2 or self.draw_tool.active:
+            return False
+        on_screen = self.camera.to_screen(np.column_stack([sc.x, sc.y]))
+        d = np.hypot(*(on_screen - (x, y)).T)
+        k = int(np.argmin(d))
+        if d[k] > max(20.0, self.env.params.length * self.camera.scale):
+            return False
+        self.focus = k
+        return True
+
+    # --- training ---
+
+    def set_train_tracks(self, mode: int) -> None:
+        """0: random tracks, 1: those plus your saved ones, 2: only your saved ones."""
+        self.train_tracks_mode = mode
+
+    def toggle_training(self) -> None:
+        """Start, stop, or if it's already stopping: stop without waiting for it to save."""
+        if self.training is None:
+            self._start_training()
+        elif not self.training.stop_asked:
+            self.training.stop()
+        else:
+            self.training.kill()
+            name = self.training.folder.name
+            self.training.ended = f"{name}: stopped without saving the last minutes"
+
+    def _start_training(self) -> None:
+        goal: dict[str, Any] = {"rewards": self.goal}
+        if self.goal.drift:
+            goal["drift"] = True
+        changes: dict[str, Any] = {"env": goal}
+        if self.train_tracks_mode:
+            names = [p.name.removesuffix(".track.json") for p in saved_track_files()]
+            if not names:
+                self.train_status = "no saved tracks yet: draw one in Track"
+                return
+            changes["track_files"] = tuple(names)
+            if self.train_tracks_mode == 2:
+                changes["train_tracks"] = 0
+        self.set_human(False)
+        self.stop_playback()
+        folder = runs_dir() / time.strftime("trained-%Y%m%d-%H%M")
+        self.training = LocalTraining(folder, self.train_settings, self.speed, changes)
+        self.training.pause(self.paused)
+        self.train_status = ""
+        self.train_card.build(self.ui_batch, None)
+
+    def _follow_training(self) -> None:
+        assert self.training is not None
+        for kind, data in self.training.read():
+            if kind == "start":
+                self.scene.angles, self.scene.mount = data["angles"], data["mount"]
+            elif kind == "track":
+                self.scene.track = Track(data["spec"])
+                self._show_track()
+                self.fit()
+            elif kind == "frame":
+                self.scene.update(data)
+        if not self.training.alive:
+            self._end_training(self.training)
+
+    def _end_training(self, training: LocalTraining) -> None:
+        self.training = None
+        self.train_status = training.ended
+        self.train_card.delete()
+        self._show(Scene.from_env(self.env, np.zeros(self.env.n)))
+        if (training.folder / "best.keras").exists():  # let the new driver show what it can do
+            self.pick_driver(read_run(training.folder))
+
+    # --- the world in this window ---
+
+    def _rebuild_env(self, **change: Any) -> None:
+        old = self.env
+        self.env = BatchedEnv(old.car, old.track, old.settings.replace(**change))
+        weights = map(float, old.weights)
+        self.env.set_rewards(RewardWeights(**dict(zip(rewards.TERMS, weights, strict=True))))
+        self._start_here()
+
+    def _start_here(self) -> None:
+        """Put this window's cars at the start of the picked track."""
+        self._forget()
+        self.obs = self.env.reset(track=self.tracks[self.track_index])
+        self.env.tune(self.tuning)
+        self._show(Scene.from_env(self.env, np.zeros(self.env.n)))
+
+    def _forget(self, cars: np.ndarray | None = None) -> None:
+        """Empty the memory of a driver that has one, for all or some cars."""
+        forget = getattr(self.agent, "forget", None)
+        if forget is not None:
+            forget(cars)
+
+    def step(self) -> None:
+        env = self.env
+        context = env.context
+        actions = np.zeros((env.n, 3))
+        if self.agent is not None:
+            action = self.agent.choose_action(self.obs, context, deterministic=True)
+            actions = self.agent.to_controls(action)
+        if self.human:
+            k, key = self.keys, pyglet.window.key
+            pressed = Keys(k[key.LEFT], k[key.RIGHT], k[key.UP], k[key.DOWN], k[key.SPACE])
+            actions[0] = self.steering.controls(pressed, env.agent_dt)
+        out = env.step(actions)
+        if self.recorder is not None:
+            self.recorder.record(self.obs, context, actions[0], out)
+        self.obs = out.obs
+        self.sim_time += env.agent_dt
+        done = out.terminated | out.truncated
+        self._forget(done)
+        self.scene = Scene.from_env(env, np.where(done, 0.0, env.travelled / env.track.length))
+
+    def tick(self, dt: float) -> None:
+        """20 times a second."""
+        self._take_driver()
+        if self.training is not None:
+            self._follow_training()
+            return
+        if self.paused or self.draw_tool.active:
+            return
+        self.before, self.stepped_at = self.scene, time.perf_counter()
+        if self.playback is not None:
+            self.playback.advance(self.speed or 4)
+            self.scene = self.playback.scene()
+        elif self.speed:
+            for _ in range(self.speed):
+                self.step()
+        else:
+            while time.perf_counter() - self.stepped_at < MAX_STEP_TIME:
+                self.step()
+
+    # --- camera ---
+
+    def fit(self) -> None:
+        """The whole track in the window."""
+        track = self.scene.track
+        walls = np.vstack([track.left_wall, track.right_wall])
+        self.camera.fit(walls.min(axis=0), walls.max(axis=0))
+
+    def follow(self, on: bool) -> None:
+        if on and self.camera.chasing:
+            self.chase(False)
+        self.camera.following = on
+        if on and self.camera.zoom < FOLLOW_ZOOM:
+            self.camera.zoom_at(FOLLOW_ZOOM / self.camera.zoom, self.width / 2, self.height / 2)
+
+    def chase(self, on: bool) -> None:
+        """The view behind the watched car, turning with it, as if driving."""
+        self.camera.chasing = on
+        if on:
+            self.camera.following = False
+            self.camera.scale = max(self.camera.scale, self.height / CHASE_VIEW)
+        else:
+            self.camera.angle = 0.0
+
+    def animate(self, dt: float) -> None:
+        """60 times a second: the camera glides after the car."""
+        sc = self.shown()
+        i = min(self.focus, sc.n - 1)
+        car = np.array([sc.x[i], sc.y[i]])
+        self.camera.follow(car, dt)
+        self.camera.chase(car, float(sc.yaw[i]), dt)
+
+    # --- drawing ---
+
+    def _show(self, scene: Scene) -> None:
+        """Show other cars, on their track."""
+        self.scene = self.before = scene
+        self.stepped_at = time.perf_counter()
+        self.focus = min(self.focus, scene.n - 1)
+        self._show_track()
+        self.fit()
+
+    def _show_track(self) -> None:
+        # slippery patches are only where this window's own cars drive
+        here = self.scene.track is self.env.track
+        self.world.use_track(self.scene.track, self.env.patches if here else np.zeros((0, 4)))
+
+    def shown(self) -> Scene:
+        """Where to draw the cars right now: between the last two steps."""
+        if self.training is not None:
+            return self.scene
+        t = (time.perf_counter() - self.stepped_at) / self.env.agent_dt
+        return self.scene.since(self.before, t)
+
+    def on_draw(self) -> None:
+        self.clear()
+        if self.draw_tool.active:
+            self.view = metres_to_pixels(self.camera, self.width, self.height)
+            self.draw_tool.draw()
+            self.view = Mat4()
+        else:
+            here = self.training is None and self.playback is None
+            self.focus = min(self.focus, self.scene.n - 1)
+            env = self.env if here else None
+            self.world.draw(self, self.shown(), self.focus, self.camera, env)
+        self._show_cards()
+        self.menu.update()
+        self.ui_batch.draw()
+        if self.welcome.visible:
+            self.top_batch.draw()
+
+    def menu_changed(self) -> None:
+        """Something in the open panel changed size."""
+        self.menu.refresh_panel()
+
+    def _show_cards(self) -> None:
+        """The cards at the top, each only while it has something to show."""
+        if self.draw_tool.active:
+            self.hud.delete()
+        else:
+            if not self.hud.built:
+                self.hud.build(self.ui_batch, None)
+            self.hud.show(hud_info(self))
+        if self.training is not None:
+            self.train_card.show("Training", self.training.phase, self.training.lines())
+
+    @property
+    def ui_scale(self) -> float:
+        """Logical points to window pixels. Where pyglet already scales the window (macOS),
+        window and framebuffer sizes differ and we only add the user's setting."""
+        fb_width = self.get_framebuffer_size()[0] or self.width
+        return self.scale * self.width / fb_width * self.ui_setting
+
+    def set_ui_scale(self, setting: float) -> None:
+        self.ui_setting = setting
+        self._layout_ui(rebuild=True)
+
+    def _layout_ui(self, rebuild: bool = False) -> None:
+        ui, margin = self.ui_scale, PAD * self.ui_scale
+        # cards along the top: the bottom belongs to the menu and its panels
+        for card, right in ((self.hud, False), (self.train_card, True)):
+            w, h = card.measure(ui)
+            x = self.width - w - margin if right else margin
+            card.place(x, self.height - h - margin, w, h, ui)
+        self.menu.keep_clear = self.hud.rect
+        self.menu.pixel_ratio = (self.get_framebuffer_size()[0] or self.width) / self.width
+        self.menu.layout(self.width, self.height, ui)
+        if self.welcome.visible:
+            self.welcome.layout(self.width, self.height, ui)
+        if rebuild:
+            self.menu.delete()
+            self.menu.build(self.ui_batch, None)
+            for card in (self.hud, self.train_card):
+                card.delete()
+            if self.training is not None:
+                self.train_card.build(self.ui_batch, None)
+            if self.welcome.visible:
+                self.welcome.build(self.top_batch, None)
+
+    def picture(self) -> Image.Image:
+        """What the window shows now."""
+        self.switch_to()
+        self.on_draw()
+        data = pyglet.image.get_buffer_manager().get_color_buffer().get_image_data()
+        raw = data.get_data("RGBA", data.width * 4)
+        return Image.frombytes("RGBA", (data.width, data.height), raw).transpose(
+            Image.Transpose.FLIP_TOP_BOTTOM
+        )
+
+    # --- keys and mouse: every event goes to the router, which knows who gets it (clicks.py) ---
+
+    def on_key_press(self, symbol: int, modifiers: int) -> None:
+        self.router.dispatch("on_key_press", symbol, modifiers)
+
+    def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> None:
+        self.router.dispatch("on_mouse_press", x, y, button, modifiers)
+
+    def on_mouse_drag(self, x: int, y: int, dx: int, dy: int, buttons: int, mods: int) -> None:
+        self.router.dispatch("on_mouse_drag", x, y, dx, dy, buttons, mods)
+
+    def on_mouse_release(self, x: int, y: int, button: int, modifiers: int) -> None:
+        self.router.dispatch("on_mouse_release", x, y, button, modifiers)
+
+    def on_mouse_scroll(self, x: int, y: int, scroll_x: float, scroll_y: float) -> None:
+        self.router.dispatch("on_mouse_scroll", x, y, scroll_x, scroll_y)
+
+    def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> None:
+        self.router.dispatch("on_mouse_motion", x, y, dx, dy)
+        self._update_cursor()
+
+    def on_mouse_leave(self, x: int, y: int) -> None:
+        self.router.dispatch("on_mouse_leave", x, y)
+        self._update_cursor()
+
+    def _update_cursor(self) -> None:
+        """A hand over anything that can be clicked."""
+        over = self.menu.hovered is not None
+        over = over or (self.welcome.visible and self.welcome.over is not None)
+        if over != self.hand_cursor:
+            self.hand_cursor = over
+            cursor = self.CURSOR_HAND if over else self.CURSOR_DEFAULT
+            self.set_mouse_cursor(self.get_system_mouse_cursor(cursor))
+
+    def on_resize(self, width: int, height: int) -> None:
+        super().on_resize(width, height)
+        self.camera.resize(width, height)
+        if hasattr(self, "router"):
+            self._layout_ui(rebuild=True)
+
+    def on_close(self) -> None:
+        if self.training is not None:
+            self.training.stop(wait=STOP_WAIT)  # let it save, so the run can be resumed
+            self.training.kill()
+        super().on_close()
+
+
+def saved_track_files() -> list[Path]:
+    return sorted(tracks_dir().glob("*.track.json"))

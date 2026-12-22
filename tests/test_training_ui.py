@@ -3,12 +3,13 @@ import time
 import numpy as np
 import pytest
 
-from sdc.sim.car import Car
-from sdc.sim.env import BatchedEnv, EnvSettings
-from sdc.sim.track_gen import TrackPool
+from sdc.app.live_training import LocalTraining
+from sdc.app.scene import Scene
+from sdc.simulator.car import Car
+from sdc.simulator.env import BatchedEnv
+from sdc.simulator.random_tracks import TrackPool
+from sdc.simulator.settings import EnvSettings
 from sdc.training.trainer import Throttle, Trainer
-from sdc.ui.scene import Scene
-from sdc.ui.training import LocalTraining
 from test_ddqn import tiny_run
 
 
@@ -49,9 +50,9 @@ def test_scene_beams_start_on_the_car_and_reach_the_scan():
     scene = Scene.from_env(env, np.zeros(3))
     origin, ends = scene.beams(1)
     assert np.hypot(origin[0] - scene.x[1], origin[1] - scene.y[1]) == pytest.approx(
-        abs(env.lidar.mount[0])
+        abs(env.senses.lidar.mount[0])
     )
-    assert np.linalg.norm(ends - origin, axis=1) == pytest.approx(env.scan[1])
+    assert np.linalg.norm(ends - origin, axis=1) == pytest.approx(env.senses.scan[1])
     scene.update(
         {k: np.zeros(5) for k in ("x", "y", "yaw", "vx", "laps")} | {"scan": np.ones((5, 32))}
     )

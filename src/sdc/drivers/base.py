@@ -1,0 +1,78 @@
+"""What every driver can do. Each kind of driver has its own file: ddqn.py, sac.py, memory.py."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+import numpy as np
+
+from sdc.simulator import rewards
+
+# The reward weights sit at the end of the context vector, scaled by their total, so
+# relabelling only has to overwrite these entries.
+WEIGHT_SLOTS = len(rewards.TERMS)
+
+# returns reward weights for a batch, shape (batch, WEIGHT_SLOTS)
+WeightSampler = Callable[[int], np.ndarray]
+
+
+@dataclass
+class Transitions:
+    """A batch of steps, one row per car. Rewards are stored as separate terms."""
+
+    obs: np.ndarray
+    context: np.ndarray
+    action: np.ndarray
+    terms: np.ndarray
+    next_obs: np.ndarray
+    terminated: np.ndarray  # truncated steps are False here: they still bootstrap
+    truncated: np.ndarray | None = None  # time limit; ends n-step sums without a penalty
+
+
+def relabel(
+    context: np.ndarray, terms: np.ndarray, weights: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rewards and contexts for new weights (Abels et al. 2019, diverse experience replay).
+    Rows of NaN keep the weights they were driven with, which the context holds."""
+    context = context.copy()
+    weights = np.where(np.isnan(weights), context[:, -WEIGHT_SLOTS:], weights)
+    context[:, -WEIGHT_SLOTS:] = weights / np.abs(weights).sum(axis=1, keepdims=True)
+    return rewards.combine(terms, weights).astype(np.float32), context
+
+
+class Agent(Protocol):
+    STATS: tuple[str, ...]  # what `learn` reports
+    transitions: int  # steps driven, all cars together
+    updates: int  # times it has learnt from a batch
+
+    def choose_action(
+        self, obs: np.ndarray, context: np.ndarray, deterministic: bool = False
+    ) -> Any:
+        """What to do in each car. `deterministic`: its best, without trying things out."""
+
+    def to_controls(self, action: Any) -> np.ndarray:
+        """Its actions as steering, throttle and handbrake, (cars, 3)."""
+
+    def remember(self, batch: Transitions) -> None: ...
+
+    def remember_demos(self, batch: Transitions) -> None: ...
+
+    def ready(self) -> bool:
+        """Whether it remembers enough to start learning."""
+
+    def learn(self, weights: WeightSampler, steps: int = 1) -> dict[str, float]: ...
+
+    # a whole training state, to go on later
+    def save_state(self, folder: Path, replay: bool = True) -> None: ...
+
+    def load_state(self, folder: Path) -> None: ...
+
+    def warm_start(self, folder: Path) -> None: ...
+
+    # just the network that drives
+    def save_policy(self, path: Path) -> None: ...
+
+    def load_policy(self, path: Path) -> None: ...

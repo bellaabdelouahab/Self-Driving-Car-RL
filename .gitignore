@@ -16,7 +16,7 @@ dist/
 .coverage
 htmlcov/
 
-# Local data: runs, models and episode libraries live outside git (docs/DESIGN.md section 14)
+# Local data: runs, models and episode libraries live outside git
 data/
 runs/
 *.h5

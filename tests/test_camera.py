@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from sdc.ui.camera import MAX_ZOOM, MIN_ZOOM, Camera
+from sdc.app.camera import MAX_ZOOM, MIN_ZOOM, Camera
 
 
 def fitted():

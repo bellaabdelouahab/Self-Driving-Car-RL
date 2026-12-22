@@ -1,13 +1,15 @@
 import numpy as np
 import pytest
 
-from sdc.agents.base import Transitions
-from sdc.agents.policy import load_player
-from sdc.agents.sac import SAC, SACSettings, from_env, to_env
+from sdc.drivers.base import Transitions
+from sdc.drivers.load import load_player
+from sdc.drivers.sac import SAC, SACSettings, from_env, to_env
 from sdc.settings import SettingsError
-from sdc.sim import rewards
-from sdc.sim.env import DISCRETE_ACTIONS, EnvSettings
-from sdc.training.trainer import Trainer, TrainSettings
+from sdc.simulator import rewards
+from sdc.simulator.env import DISCRETE_ACTIONS
+from sdc.simulator.settings import EnvSettings
+from sdc.training.settings import TrainSettings
+from sdc.training.trainer import Trainer
 
 K = len(rewards.TERMS)  # reward weights sit at the end of the context
 WEIGHTS = np.eye(K)[0]  # progress only
@@ -51,15 +53,15 @@ def test_learns_the_best_steering_of_a_bandit():
     for _ in range(40):
         obs = rng.normal(size=(64, 2)).astype(np.float32)
         ctx = np.repeat(context, 64, axis=0)
-        action = agent.act(obs, ctx)
+        action = agent.choose_action(obs, ctx)
         terms = np.zeros((64, len(rewards.TERMS)), np.float32)
         terms[:, 0] = 1 - np.abs(action[:, 0] - 0.5)
-        agent.add(Transitions(obs, ctx, action, terms, obs, np.ones(64, bool)))
+        agent.remember(Transitions(obs, ctx, action, terms, obs, np.ones(64, bool)))
         if agent.ready():
-            stats = agent.update(fixed, steps=8)
+            stats = agent.learn(fixed, steps=8)
     assert set(stats) == set(SAC.STATS)
     obs = rng.normal(size=(256, 2)).astype(np.float32)
-    steer = agent.act(obs, np.repeat(context, 256, axis=0), deterministic=True)[:, 0]
+    steer = agent.choose_action(obs, np.repeat(context, 256, axis=0), deterministic=True)[:, 0]
     assert abs(float(np.mean(steer)) - 0.5) < 0.2
 
 
@@ -67,10 +69,10 @@ def test_state_round_trips(tmp_path):
     agent = SAC(2, K, small(), seed=1)
     obs = np.ones((70, 2), np.float32)
     ctx = np.repeat(WEIGHTS[None], 70, axis=0).astype(np.float32)
-    action = agent.act(obs, ctx)
+    action = agent.choose_action(obs, ctx)
     terms = np.ones((70, len(rewards.TERMS)))
-    agent.add(Transitions(obs, ctx, action, terms, obs, np.zeros(70, bool)))
-    agent.update(fixed, steps=2)
+    agent.remember(Transitions(obs, ctx, action, terms, obs, np.zeros(70, bool)))
+    agent.learn(fixed, steps=2)
     agent.save_state(tmp_path / "state")
     agent.save_policy(tmp_path / "actor.keras")
 
@@ -78,19 +80,19 @@ def test_state_round_trips(tmp_path):
     copy.load_state(tmp_path / "state")
     assert copy.updates == 2 and copy.replay.size == 70
     assert copy.alpha == pytest.approx(agent.alpha)
-    same = agent.act(obs, ctx, deterministic=True)
-    assert copy.act(obs, ctx, deterministic=True) == pytest.approx(same)
-    assert agent.update(fixed)["q"] == pytest.approx(copy.update(fixed)["q"], rel=1e-4)
+    same = agent.choose_action(obs, ctx, deterministic=True)
+    assert copy.choose_action(obs, ctx, deterministic=True) == pytest.approx(same)
+    assert agent.learn(fixed)["q"] == pytest.approx(copy.learn(fixed)["q"], rel=1e-4)
 
     player = load_player(tmp_path / "actor.keras", 2, K)
     assert isinstance(player, SAC)
-    assert player.act(obs, ctx, deterministic=True) == pytest.approx(same)
+    assert player.choose_action(obs, ctx, deterministic=True) == pytest.approx(same)
 
 
 def test_demos_become_controls():
     agent = SAC(2, K, small(), seed=0)
     n = len(DISCRETE_ACTIONS)
-    agent.add_demos(
+    agent.remember_demos(
         Transitions(
             np.zeros((n, 2)),
             np.zeros((n, len(rewards.TERMS))),

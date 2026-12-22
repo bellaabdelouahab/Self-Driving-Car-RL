@@ -1,12 +1,13 @@
 import numpy as np
 import pytest
 
-from sdc.agents.base import Transitions, relabel
-from sdc.agents.ddqn import DDQN, DDQNSettings, NStep, Replay
+from sdc.drivers.base import Transitions, relabel
+from sdc.drivers.ddqn import DDQN, DDQNSettings, NStep, Replay
 from sdc.settings import SettingsError
-from sdc.sim import rewards
-from sdc.sim.env import EnvSettings
-from sdc.training.trainer import Trainer, TrainSettings
+from sdc.simulator import rewards
+from sdc.simulator.settings import EnvSettings
+from sdc.training.settings import TrainSettings
+from sdc.training.trainer import Trainer
 
 K = len(rewards.TERMS)  # reward weights sit at the end of the context
 WEIGHTS = np.eye(K)[0]  # progress only
@@ -66,7 +67,7 @@ def chain_world(agent, episodes, length=3, rng=None):
             nxt = min(max(pos + (1 if a == 1 else -1), 0), length - 1)
             done = nxt == length - 1
             terms = np.array([[float(done), 0, 0, 0, 0, 0, 0]], np.float32)
-            agent.add(
+            agent.remember(
                 Transitions(
                     obs,
                     context,
@@ -97,7 +98,7 @@ def test_ddqn_learns_discounted_values_on_a_chain():
     agent = DDQN(obs_size=3, context_size=K, actions=2, settings=s, seed=0)
     chain_world(agent, episodes=300)
     for _ in range(1500):
-        agent.update(fixed)
+        agent.learn(fixed)
     context = np.tile(WEIGHTS, (2, 1)).astype(np.float32)
     q = agent.online(np.hstack([np.eye(3)[:2], context]).astype(np.float32)).numpy()
     # going right from the middle pays 1 now; from the start, 1 a step later
@@ -105,7 +106,7 @@ def test_ddqn_learns_discounted_values_on_a_chain():
     assert q[0, 1] == pytest.approx(0.9, abs=0.1)
     assert (q[:, 1] > q[:, 0]).all()
     obs = np.eye(3, dtype=np.float32)[:2]
-    assert agent.act(obs, context, deterministic=True).tolist() == [1, 1]
+    assert agent.choose_action(obs, context, deterministic=True).tolist() == [1, 1]
 
 
 def test_n_step_sums_terms_and_stops_at_episode_ends():
@@ -131,18 +132,18 @@ def test_n_step_sums_terms_and_stops_at_episode_ends():
 def test_epsilon_decays_linearly():
     agent = DDQN(2, K, 3, DDQNSettings(epsilon_transitions=100, epsilon_end=0.1), seed=0)
     assert agent.epsilon == 1.0
-    agent.add(batch(50))
+    agent.remember(batch(50))
     assert agent.epsilon == pytest.approx(0.55)
-    agent.add(batch(100))
+    agent.remember(batch(100))
     assert agent.epsilon == pytest.approx(0.1)
 
 
 def test_state_and_policy_round_trip(tmp_path):
     s = DDQNSettings(batch_size=16, learning_starts=16, replay_size=100, hidden=(16,), n_step=1)
     agent = DDQN(2, K, 3, s, seed=0)
-    agent.add(batch(64))
+    agent.remember(batch(64))
     for _ in range(5):
-        agent.update(fixed)
+        agent.learn(fixed)
     agent.save_state(tmp_path / "state")
     agent.save_policy(tmp_path / "policy.keras")
 
@@ -160,7 +161,7 @@ def test_state_and_policy_round_trip(tmp_path):
     assert np.allclose(agent.policy(x), viewer.policy(x))
 
     # the next update is the same too, rng included
-    assert agent.update(fixed) == pytest.approx(other.update(fixed))
+    assert agent.learn(fixed) == pytest.approx(other.learn(fixed))
 
 
 def test_steps_in_one_call_match_single_steps():
@@ -169,9 +170,9 @@ def test_steps_in_one_call_match_single_steps():
     )
     one, many = DDQN(2, K, 3, s, seed=0), DDQN(2, K, 3, s, seed=0)
     for agent in (one, many):
-        agent.add(batch(64))
-    singles = [one.update(fixed) for _ in range(4)]
-    stats = many.update(fixed, steps=4)  # crosses a target copy after the third
+        agent.remember(batch(64))
+    singles = [one.learn(fixed) for _ in range(4)]
+    stats = many.learn(fixed, steps=4)  # crosses a target copy after the third
     assert many.updates == 4
     assert stats["loss"] == pytest.approx(np.mean([r["loss"] for r in singles]), rel=1e-4)
     x = np.random.default_rng(0).normal(size=(8, 2 + K)).astype(np.float32)
@@ -206,18 +207,18 @@ def test_average_trails_the_online_weights_and_is_what_acts(tmp_path):
     )
     agent = DDQN(2, K, 3, s, seed=0)
     start = agent.online.get_weights()
-    agent.add(batch(64))
-    agent.update(fixed)
+    agent.remember(batch(64))
+    agent.learn(fixed)
     # one step: average = 0.9 * start + 0.1 * online
     after = zip(agent.policy.get_weights(), start, agent.online.get_weights(), strict=True)
     for avg, w0, w in after:
         assert avg == pytest.approx(0.9 * w0 + 0.1 * w, abs=1e-6)
     for _ in range(4):
-        agent.update(fixed)
+        agent.learn(fixed)
 
     x = np.random.default_rng(0).normal(size=(8, 2 + K)).astype(np.float32)
     greedy = agent.policy(x).numpy().argmax(axis=1)
-    assert agent.act(x[:, :2], x[:, 2:], deterministic=True).tolist() == greedy.tolist()
+    assert agent.choose_action(x[:, :2], x[:, 2:], deterministic=True).tolist() == greedy.tolist()
 
     agent.save_state(tmp_path / "state")
     agent.save_policy(tmp_path / "policy.keras")

@@ -31,22 +31,24 @@ Then open the full app with `uv run sdc view`, or drive yourself with `uv run sd
 
 ## What you can do
 
+Read the bar at the bottom from left to right: pick a **driver**, a **car** and a **track**, then **watch**, **drive** or **train**.
+
 <table>
 <tr>
-<td width="50%"><img src="docs/media/welcome.jpg" alt="Welcome screen"></td>
-<td width="50%"><img src="docs/media/watch.jpg" alt="Watching a trained driver"></td>
+<td width="50%"><img src="docs/media/driver.jpg" alt="The list of drivers"></td>
+<td width="50%"><img src="docs/media/car.jpg" alt="The car menu"></td>
 </tr>
 <tr>
-<td><b>Start in one click.</b> Watch a trained driver, drive yourself, teach a new driver or build a track.</td>
-<td><b>Watch.</b> Follow the car, ride behind it, speed time up, or replay any test it drove during training.</td>
+<td><b>Pick a driver.</b> One click puts it at the wheel. Drivers you train join the list.</td>
+<td><b>Change the car while it drives.</b> Less grip, weak brakes, steering that pulls. The driver isn't told.</td>
 </tr>
 <tr>
-<td><img src="docs/media/teach.jpg" alt="Teaching a new driver"></td>
+<td><img src="docs/media/train.jpg" alt="Training a new driver"></td>
 <td><img src="docs/media/follow.jpg" alt="Close-up of the car and its LiDAR beams"></td>
 </tr>
 <tr>
-<td><b>Teach.</b> Pick a goal (race, drive smoothly, or drift) and watch a new driver learn it live.</td>
-<td><b>See what it sees.</b> The blue lines are the LiDAR beams, the only view of the world the driver gets.</td>
+<td><b>Train a new one.</b> Choose race, smooth or drift and watch it learn. It takes the wheel when it's done.</td>
+<td><b>See what it sees.</b> The blue lines are the LiDAR beams, its only view of the road.</td>
 </tr>
 </table>
 
@@ -99,7 +101,7 @@ Kaggle gives free GPUs, and one command trains there and brings the run back:
 
 ```bash
 uv sync --extra jax
-uv run sdc cloud experiments/jax/race_gpu.json --kaggle --wait
+uv run sdc cloud experiments/race.json --kaggle --wait
 ```
 
 A model trained on the GPU is exported to the same format and scored by the same simulator as a local one.
@@ -116,7 +118,7 @@ xychart-beta
     bar [7.0, 7.86, 8.21, 8.40]
 ```
 
-Following the centre line with every corner at the limit of grip gives about 8.2 laps; the racer beats it by cutting corners on a racing line. The full story, including what didn't work, is in [docs/HANDOFF.md](docs/HANDOFF.md).
+Following the centre line with every corner at the limit of grip gives about 8.2 laps; the racer beats it by cutting corners on a racing line. How it got there, including what didn't work, is in [the story](docs/STORY.md).
 
 **Three built-in drivers.** The racer is the fastest, but it only knows the car it trained on. The all-rounder trained with random tyre grip and faults that strike mid-drive (a steering pull, failing brakes, touchy pedals), so it copes when you change the car in the Car panel:
 
@@ -126,7 +128,7 @@ Following the centre line with every corner at the limit of grip gives about 8.2
 | Steering pulls right | 3.61 (3.4) | **3.88** (0.1) |
 | Tyre grip 70% | 2.30 (18) | **3.34** (2.3) |
 
-The third, steady, has a memory and works out its tyre grip from how the car responds. It gives up speed (about 2.8 laps a minute) to stay on the road: 2 crashes in 768 car-minutes at 100%, 70% and 60% grip. At 50% it still crashes often.
+The third, steady, is an early version of a driver with a memory. It drives slowly (about 2.8 laps a minute) and stays on the road: 2 crashes in 768 car-minutes at 100%, 70% and 60% grip. At 50% it still crashes often.
 
 Watch them side by side: `uv run sdc view racer`, `uv run sdc view all-rounder`, `uv run sdc view steady`.
 
@@ -148,14 +150,16 @@ Runs, tracks and recordings live in your user data folder; set `SDC_DATA_DIR` to
 ## Project layout
 
 ```
-src/sdc/sim        simulator: tracks, car physics, LiDAR, collisions, obstacles, rewards
-src/sdc/agents     Double DQN and SAC, one file each
-src/sdc/training   trainer, run library, demonstrations, evaluation
-src/sdc/jax        the simulator, SAC and trainer in JAX, for the GPU
-src/sdc/ui         the app: menu, HUD, themes, track editor
-experiments/       settings files and notes for each experiment
-docs/              DESIGN.md (the spec), HANDOFF.md (results and lessons)
+src/sdc/simulator  the world: tracks, car physics, LiDAR, obstacles, points
+src/sdc/drivers    the brains: Double DQN, SAC, and the memory
+src/sdc/training   practice, exams, the library of trained drivers
+src/sdc/app        the window and its menus
+src/sdc/gpu        the simulator and training again, for graphics cards
+experiments/       training recipes
+docs/              how it works, and the story
 ```
+
+New to the code? [How it works](docs/HOW_IT_WORKS.md) explains it with no machine learning needed.
 
 ## Development
 
@@ -170,12 +174,13 @@ CI runs the tests on Linux (Python 3.10 to 3.13) and Windows for every pull requ
 ## Roadmap
 
 - 360° sensing with a denser front, for reversing and traffic from behind (in progress)
-- Memory (a recurrent policy) to adapt to a car whose grip or steering changes mid-drive
+- A memory driver that is as fast as the racer and as safe as steady
+- Driving around obstacles without crashing
 - A ROS 2 bridge, then a real RC car
 
 ## History
 
-The first version (2022) used pyglet and a Double DQN; it lives on the [`legacy-main`](../../tree/legacy-main) branch. Version 2 is a full rewrite: see the [changelog](CHANGELOG.md).
+It started in 2022 with three sensors and a Double DQN. [The story](docs/STORY.md) tells what happened since, the [changelog](CHANGELOG.md) lists it, and the first version is on the [`legacy-main`](../../tree/legacy-main) branch.
 
 ## License
 

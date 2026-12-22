@@ -8,8 +8,8 @@ import pytest
 jax = pytest.importorskip("jax")
 jnp = pytest.importorskip("jax.numpy")
 
-from sdc.agents.memory import MemorySettings, Remembering, memory_path  # noqa: E402
-from sdc.jax.agents import memory as mem  # noqa: E402
+from sdc.drivers.memory import MemorySettings, Remembering, memory_path  # noqa: E402
+from sdc.gpu import memory as mem  # noqa: E402
 
 FEELS = slice(2, 6)
 
@@ -28,7 +28,7 @@ def test_the_app_remembers_as_the_gpu_does():
     app = Remembering(Echo(), learner.for_the_app(p))
     for t in range(6):
         app.forget(first[:, t]) if t else None
-        assert app.remember(obs[:, t], np.zeros((4, 2))) == pytest.approx(gpu[:, t], abs=1e-5)
+        assert app.feel(obs[:, t], np.zeros((4, 2))) == pytest.approx(gpu[:, t], abs=1e-5)
 
 
 def test_the_memory_learns_to_guess():
@@ -60,35 +60,35 @@ def test_stretches_are_one_car_in_order():
 class Echo:
     """A driver that hands back what it was given."""
 
-    def act(self, obs, context, deterministic=False):
+    def choose_action(self, obs, context, deterministic=False):
         return obs
 
-    def env_actions(self, action):
+    def to_controls(self, action):
         return action
 
 
 def test_the_driver_gets_the_guesses_and_forgets_on_request():
     r = Remembering(Echo(), mem.MemoryLearner(MemorySettings(units=8), FEELS).for_the_app(params()))
     obs, ctx = np.ones((2, 7)), np.zeros((2, 2))
-    first = r.act(obs, ctx)
+    first = r.choose_action(obs, ctx)
     assert first.shape == (2, 7 + 5)  # the observation, then the guesses
-    second = r.act(obs, ctx)
+    second = r.choose_action(obs, ctx)
     assert not np.allclose(first[:, 7:], second[:, 7:])  # it remembers the first step
     r.forget(np.array([True, False]))
-    third = r.act(obs, ctx)
+    third = r.choose_action(obs, ctx)
     assert third[0, 7:] == pytest.approx(first[0, 7:])  # car 0 starts again from empty
     assert not np.allclose(third[1, 7:], first[1, 7:])
 
 
 def test_trains_a_driver_with_memory_the_app_can_drive(tmp_path) -> None:
-    from sdc.agents.policy import load_player
-    from sdc.jax.training.trainer import JaxTrainer
-    from sdc.sim.car import Car
-    from sdc.sim.env import BatchedEnv
-    from sdc.sim.track_gen import TrackPool
-    from sdc.training.trainer import TrainSettings
+    from sdc.drivers.load import load_player
+    from sdc.gpu.trainer import GpuTrainer
+    from sdc.simulator.car import Car
+    from sdc.simulator.env import BatchedEnv
+    from sdc.simulator.random_tracks import TrackPool
+    from sdc.training.settings import TrainSettings
 
-    with open("experiments/jax/drift_gpu.json") as f:
+    with open("experiments/drift.json") as f:
         s = TrainSettings.from_dict(json.load(f))
     s = s.replace(
         transitions=3_000,
@@ -103,7 +103,7 @@ def test_trains_a_driver_with_memory_the_app_can_drive(tmp_path) -> None:
         sac=s.sac.replace(batch_size=64, replay_size=4_000, learning_starts=500),
         memory=MemorySettings(units=16, sequence=12, burn_in=4, stretches=8),
     )
-    JaxTrainer(tmp_path / "run", s).run()
+    GpuTrainer(tmp_path / "run", s).run()
     best = tmp_path / "run" / "best.keras"
     assert best.exists() and memory_path(best).exists()
     assert "guess_error" in (tmp_path / "run" / "train.csv").read_text().splitlines()[0]
@@ -112,8 +112,10 @@ def test_trains_a_driver_with_memory_the_app_can_drive(tmp_path) -> None:
     assert isinstance(player, Remembering)
     obs = env.reset()
     for _ in range(3):
-        out = env.step(player.env_actions(player.act(obs, env.context, deterministic=True)))
+        out = env.step(
+            player.to_controls(player.choose_action(obs, env.context, deterministic=True))
+        )
         player.forget(out.terminated | out.truncated)
         obs = out.obs
-    again = JaxTrainer(tmp_path / "run")  # resumes, memory and all
+    again = GpuTrainer(tmp_path / "run")  # resumes, memory and all
     assert again.transitions >= 3_000 and "memory" in again.carry
