@@ -19,7 +19,7 @@ In code, this is the whole loop (shortened from `training/trainer.py`):
 ```python
 action = driver.choose_action(what_it_sees)
 result = env.step(driver.to_controls(action))
-driver.remember(...)   # what it saw, what it did, the points, what it saw next
+driver.remember(...)  # what it saw, what it did, the points, what it saw next
 driver.learn()
 ```
 
