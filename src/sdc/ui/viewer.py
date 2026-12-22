@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pyglet
-from PIL import Image
+from PIL import Image, ImageFilter
 from pyglet import shapes
 from pyglet.math import Mat4, Vec3
 
@@ -39,7 +39,16 @@ from sdc.ui.input import InputRouter
 from sdc.ui.menu import BottomMenu
 from sdc.ui.panels import tabs
 from sdc.ui.playback import Playback
+from sdc.ui.props import (
+    image_scale,
+    pick,
+    prop_image,
+    shadow_image,
+    shadow_offset,
+    walking_frame,
+)
 from sdc.ui.scene import Scene
+from sdc.ui.themes import DEFAULT, Theme, bake, get_theme
 from sdc.ui.training import LocalTraining
 from sdc.ui.widgets import PAD, Box, Label
 
@@ -47,12 +56,9 @@ if TYPE_CHECKING:  # TensorFlow takes seconds to load; driving and drawing don't
     from sdc.agents.base import Agent
     from sdc.training.trainer import TrainSettings
 
-BACKGROUND = (32, 34, 38, 255)
-ROAD = (70, 72, 78)
-PATCH = (150, 132, 100)  # dust
-WALL = (230, 230, 230, 255)
 BEAM = (80, 220, 255)
-WALL_PX = 2.0  # wall thickness on screen, whatever the zoom
+SHADOWS = pyglet.graphics.Group(order=0)  # obstacle shadows, under every obstacle
+TRACK_CACHE = 8  # baked track images kept, so cycling tracks or themes doesn't redraw them
 FOLLOW_ZOOM = 4.0  # zoom used when following starts from further out
 CHASE_VIEW = 15.0  # metres of track the window's height shows when the chase view starts
 NO_LIMIT = 1e6  # seconds: someone driving by hand isn't reset for standing still
@@ -61,17 +67,40 @@ STOP_WAIT = 60.0  # seconds a stopping run gets to save before it's killed
 
 
 def car_texture(car: Car) -> tuple[pyglet.image.AbstractImage, tuple[float, float, float, float]]:
-    """The car image, plus the opaque area's box (x, y, w, h) in image pixels, y up."""
+    """The car image with a soft shadow, plus the car's own opaque box (x, y, w, h) in image
+    pixels, y up; the shadow lies outside the box, so the footprint is unchanged."""
     img = Image.open(car.image_path).convert("RGBA")
     if car.profile.image_forward == "right":
         img = img.rotate(90, expand=True)
+    pad = max(img.size) // 10
+    padded = Image.new("RGBA", (img.width + 2 * pad, img.height + 2 * pad))
+    padded.paste(img, (pad, pad))
+    img = padded
+    shadow = img.getchannel("A").filter(ImageFilter.GaussianBlur(pad / 3))
+    shadow = shadow.point(lambda a: a * 0.5)
     alpha = np.asarray(img)[:, :, 3] > car.profile.footprint_alpha * 255
+    under = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    under.putalpha(shadow)
+    img = Image.alpha_composite(under, img)
     rows, cols = np.nonzero(alpha)
     h = img.height
     r0, r1, c0, c1 = int(np.min(rows)), int(np.max(rows)), int(np.min(cols)), int(np.max(cols))
     box = (c0, h - 1 - r1, c1 - c0 + 1, r1 - r0 + 1)
     raw = pyglet.image.ImageData(img.width, img.height, "RGBA", img.tobytes(), -img.width * 4)
     return raw, tuple(float(v) for v in box)  # type: ignore[return-value]
+
+
+def mipmapped(rgba: np.ndarray) -> pyglet.image.Texture:
+    """A texture from (rows, cols, 4) uint8, row 0 at the bottom, with mipmaps."""
+    rows, cols = rgba.shape[:2]
+    # ImageData.get_mipmapped_texture builds the mipmaps before uploading the pixels, which
+    # some drivers refuse; upload first, then build them
+    texture = pyglet.image.ImageData(cols, rows, "RGBA", rgba.tobytes()).get_texture()
+    gl = pyglet.gl
+    gl.glBindTexture(texture.target, texture.id)
+    gl.glGenerateMipmap(texture.target)
+    gl.glTexParameteri(texture.target, gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR_MIPMAP_LINEAR)
+    return texture
 
 
 class Viewer(pyglet.window.Window):
@@ -82,6 +111,7 @@ class Viewer(pyglet.window.Window):
         tracks: list[Track],
         human: bool = False,
         train_settings: TrainSettings | None = None,
+        theme: str = DEFAULT,
     ) -> None:
         super().__init__(1280, 860, "sdc drive" if human else "sdc viewer", resizable=True)
         self.env, self.agent, self.tracks, self.human = env, agent, tracks, human
@@ -112,12 +142,19 @@ class Viewer(pyglet.window.Window):
         self.texture, self.box = car_texture(env.car)
         bx, by, bw, bh = self.box
         self.texture.anchor_x, self.texture.anchor_y = int(bx + bw / 2), int(by + bh / 2)
+        self.theme: Theme = get_theme(theme)
         self.static = pyglet.graphics.Batch()
         self.dynamic = pyglet.graphics.Batch()
+        self.prop_batch = pyglet.graphics.Batch()
+        self.props: list[tuple[pyglet.sprite.Sprite, pyglet.sprite.Sprite]] = []  # shadow, prop
+        self.prop_keys: list[tuple[str, int]] = []
+        self.prop_textures: dict[tuple[str, int, bool], Any] = {}
+        self.prop_yaw = np.zeros(0)
+        # (track, theme, patches) -> texture, origin, metres per pixel
+        self.track_images: dict[tuple[str, ...], tuple[Any, np.ndarray, float]] = {}
         self.beams: list[shapes.Line] = []
         self.hits: list[shapes.Circle] = []
         self.cars: list[pyglet.sprite.Sprite] = []
-        pyglet.gl.glClearColor(*(c / 255 for c in BACKGROUND))
         self.label = pyglet.text.Label("", x=12, y=12, color=(220, 220, 220, 255), dpi=96)
         self.camera = Camera(self.width, self.height)
         self._build_track()
@@ -151,6 +188,11 @@ class Viewer(pyglet.window.Window):
         self.scene = Scene.from_env(self.env, np.zeros(self.env.n))
         self._build_track()
         self.fit()
+
+    def set_theme(self, name: str) -> None:
+        """Redraw the track in another look (themes.THEMES)."""
+        self.theme = get_theme(name)
+        self._build_track()
 
     def generate_track(self) -> None:
         seed = int(time.time() * 1000) % 1_000_000
@@ -400,37 +442,77 @@ class Viewer(pyglet.window.Window):
         """The track in world coordinates (metres); the view matrix places it on screen."""
         track = self.scene.track
         self.static = pyglet.graphics.Batch()
-        # road: the walkable grid as an image, so it matches what the physics sees exactly
-        free = track.free
-        rgba = np.zeros((*free.shape, 4), np.uint8)
-        rgba[free] = (*ROAD, 255)
-        road = pyglet.image.ImageData(free.shape[1], free.shape[0], "RGBA", rgba.tobytes())
-        self.road = pyglet.sprite.Sprite(road, batch=self.static)
-        self.road.position = (float(track.origin[0]), float(track.origin[1]), 0)
-        self.road.scale = track.resolution
-        # low-grip patches, a shade lighter, only where this window's own cars drive
+        r, g, b = (c / 255 for c in self.theme.background)
+        pyglet.gl.glClearColor(r, g, b, 1.0)
+        # low-grip patches are painted in, but only where this window's own cars drive
         found = self.env.patches if track is self.env.track else np.zeros((0, 4))
-        self.patches = [
-            shapes.Circle(x, y, r, color=(*PATCH, round(110 * (1 - g) / 0.5)), batch=self.static)
-            for x, y, r, g in found
-        ]
-        self.walls: list[shapes.MultiLine] = []
-        self.walls_scale = 0.0
+        key = (track.spec.content_hash(), self.theme.name, found.tobytes().hex())
+        if key not in self.track_images:
+            baked = bake(track, self.theme, found)
+            # mipmaps, so the grass and asphalt grain don't shimmer when zoomed out
+            self.track_images[key] = (mipmapped(baked.rgba), baked.origin, baked.pixel)
+            while len(self.track_images) > TRACK_CACHE:
+                self.track_images.pop(next(iter(self.track_images)))
+        texture, origin, pixel = self.track_images[key]
+        self.road = pyglet.sprite.Sprite(texture, batch=self.static)
+        self.road.position = (float(origin[0]), float(origin[1]), 0)
+        self.road.scale = pixel
 
-    def _build_walls(self) -> None:
-        # rebuilt when the zoom changes enough, so lines keep the same thickness on screen
-        track, scale = self.scene.track, self.camera.scale
-        for line in self.walls:
-            line.delete()
-        self.walls = []
-        for wall in (track.left_wall, track.right_wall):
-            pts = np.vstack([wall, wall[:1]]) if track.closed else wall
-            self.walls.append(
-                shapes.MultiLine(
-                    *pts.tolist(), thickness=WALL_PX / scale, color=WALL, batch=self.static
-                )
+    def _prop_texture(self, kind: str, variant: int, shadow: bool = False) -> Any:
+        key = (kind, variant, shadow)
+        if key not in self.prop_textures:
+            texture = mipmapped((shadow_image if shadow else prop_image)(kind, variant))
+            texture.anchor_x, texture.anchor_y = texture.width // 2, texture.height // 2
+            self.prop_textures[key] = texture
+        return self.prop_textures[key]
+
+    def _draw_obstacles(self) -> None:
+        """Obstacles as props, sized to the discs the physics collides with. Drawn in world
+        coordinates; they move and are laid out afresh now and then, so this runs every frame."""
+        env = self.env
+        mine = self.training is None and self.playback is None and self.scene.track is env.track
+        discs = env.discs if mine else np.zeros((0, 3))
+        while len(self.props) < len(discs):
+            # all shadows first, then the props, biggest first so small ones stay on top
+            slot = len(self.props)
+            shadow = pyglet.sprite.Sprite(
+                self._prop_texture("cone", 0, True), batch=self.prop_batch, group=SHADOWS
             )
-        self.walls_scale = scale
+            group = pyglet.graphics.Group(order=1 + slot)
+            prop = pyglet.sprite.Sprite(
+                self._prop_texture("cone", 0), batch=self.prop_batch, group=group
+            )
+            self.props.append((shadow, prop))
+            self.prop_keys.append(("cone", 0))
+        while len(self.props) > len(discs):
+            for sprite in self.props.pop():
+                sprite.delete()
+            self.prop_keys.pop()
+        if len(self.prop_yaw) != len(discs):
+            self.prop_yaw = np.arange(len(discs), dtype=np.float64) * 2.39996  # fixed scatter
+        o = env.settings.obstacles
+        walking = o.speed[1] > 0
+        now = time.monotonic()
+        for slot, k in enumerate(np.argsort(-discs[:, 2], kind="stable")):
+            x, y, r = discs[k]
+            if walking:
+                vx, vy = env.disc_velocity[k]
+                speed = math.hypot(vx, vy)
+                if speed > 1e-6:
+                    self.prop_yaw[k] = math.atan2(vy, vx)
+                key = (walking_frame(now + k, speed, r), int(k) % 5)
+            else:
+                key = (pick(int(k), r, *o.radius, self.theme.props), int(k) % 5)
+            shadow, prop = self.props[slot]
+            if key != self.prop_keys[slot]:
+                prop.image = self._prop_texture(*key)
+                shadow.image = self._prop_texture(*key, shadow=True)
+                self.prop_keys[slot] = key
+            turn, scale = -math.degrees(self.prop_yaw[k]), image_scale(r)
+            dx, dy = shadow_offset(r)
+            prop.update(x=x, y=y, rotation=turn, scale=scale)
+            shadow.update(x=x + dx, y=y + dy, rotation=turn, scale=scale)
+        self.prop_batch.draw()
 
     def _match_shapes(self) -> None:
         """As many sprites as cars and lines as beams; a training run can differ from ours."""
@@ -554,8 +636,6 @@ class Viewer(pyglet.window.Window):
     def on_draw(self) -> None:
         self.clear()
         cam = self.camera
-        if not self.walls or abs(math.log(cam.scale / self.walls_scale)) > 0.1:
-            self._build_walls()
         # world layer in metres: screen = scale * world + (half window - center * scale)
         half = Vec3(self.width / 2, self.height / 2, 0)
         centre = Vec3(-float(cam.center[0]), -float(cam.center[1]), 0)
@@ -574,6 +654,7 @@ class Viewer(pyglet.window.Window):
             self.ui_batch.draw()
             return
         self.static.draw()
+        self._draw_obstacles()
         self.view = Mat4()
         self.focus = min(self.focus, self.scene.n - 1)
         self._match_shapes()
@@ -744,6 +825,7 @@ def watch(
     train_settings: TrainSettings | None = None,
     run_settings: TrainSettings | None = None,
     replay: tuple[RunInfo, int] | None = None,
+    theme: str = DEFAULT,
 ) -> None:
     """Open the viewer. With `screenshot`, record for `after` seconds and close: a .gif gets
     the whole clip at 10 frames per second, any other file just the last frame.
@@ -764,7 +846,7 @@ def watch(
 
         sac = run_settings.sac if run_settings is not None else None
         agent = load_player(policy, env.obs_size, env.context_size, sac)
-    viewer = Viewer(env, agent, tracks, human, train_settings)
+    viewer = Viewer(env, agent, tracks, human, train_settings, theme)
     if replay is not None:
         viewer.watch_recording(*replay)
     viewer.follow(follow)
