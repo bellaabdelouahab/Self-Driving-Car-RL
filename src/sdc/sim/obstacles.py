@@ -43,9 +43,13 @@ def lay_obstacles(
     rng: np.random.Generator,
     avoid: Array | None = None,
     clear: float = 4.0,
+    gap: float = 1.5,
+    passage: float = 0.9,
 ) -> Array:
     """(count, 3) discs of x, y, radius, each pushed to one side so a car can pass on the
-    other, none within `clear` metres of the `avoid` points (k, 2)."""
+    other, none within `clear` metres of the `avoid` points (k, 2), and at least `gap` metres
+    apart edge to edge: two on opposite sides could otherwise close the road. Beside each one
+    the road stays `passage` metres wide, or it isn't laid."""
     avoid = np.zeros((0, 2)) if avoid is None else np.asarray(avoid).reshape(-1, 2)
     discs: list[tuple[float, float, float]] = []
     tries = 0
@@ -54,12 +58,21 @@ def lay_obstacles(
         s = float(rng.uniform(0, track.length))
         pose = track.pose_at(s)
         half = float(np.interp(s, track._s[: len(track.width)], track.width)) / 2
-        side = float(rng.choice([-1.0, 1.0])) * half * 0.4  # the gap is on the other side
+        r = float(rng.uniform(*radius))
+        # the gap is on the other side; pushed further out if that leaves too little road
+        offset = max(half * 0.4, passage + r - half)
+        if offset > half - r:
+            continue  # the road is too narrow here for this one
+        side = float(rng.choice([-1.0, 1.0])) * offset
         x = pose.x - math.sin(pose.yaw) * side
         y = pose.y + math.cos(pose.yaw) * side
         if len(avoid) and np.hypot(avoid[:, 0] - x, avoid[:, 1] - y).min() < clear:
             continue
-        discs.append((x, y, float(rng.uniform(*radius))))
+        if discs:
+            d = np.asarray(discs)
+            if (np.hypot(d[:, 0] - x, d[:, 1] - y) - d[:, 2] - r).min() < gap:
+                continue
+        discs.append((x, y, r))
     return np.array(discs, dtype=np.float64).reshape(-1, 3)
 
 
