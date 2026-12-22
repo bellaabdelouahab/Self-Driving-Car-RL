@@ -29,6 +29,7 @@ from sdc.settings import SettingsError
 from sdc.sim import rewards
 from sdc.sim.car import Car
 from sdc.sim.env import BatchedEnv, End, EnvSettings, Tuning
+from sdc.sim.obstacles import ObstacleSettings
 from sdc.sim.rewards import RewardWeights
 from sdc.sim.track import Track, TrackSpec
 from sdc.sim.track_gen import TrackPool
@@ -108,6 +109,14 @@ def mipmapped(rgba: np.ndarray) -> pyglet.image.Texture:
     return texture
 
 
+# the obstacle choices in the Tracks panel
+OBSTACLE_KINDS = (
+    ObstacleSettings(),
+    ObstacleSettings(per_10m=0.5),
+    ObstacleSettings(per_10m=0.5, speed=(0.3, 1.0), radius=(0.2, 0.3)),
+)
+
+
 class Viewer(pyglet.window.Window):
     def __init__(
         self,
@@ -178,9 +187,9 @@ class Viewer(pyglet.window.Window):
         self.fit()
         self.draw_tool = DrawTool(self)
         self.menu = BottomMenu(tabs(self))
+        self.menu.pinned = lambda: self.draw_tool.active  # the track tools stay while drawing
         self.hud = HudCard()
         self.train_card = StatsCard("Training", 5)
-        self.draw_card = StatsCard("Drawing a track", 2, width=360)
         self.ui_batch = pyglet.graphics.Batch()
         self.top_batch = pyglet.graphics.Batch()  # the welcome screen, over everything
         self.welcome = Welcome(
@@ -344,6 +353,7 @@ class Viewer(pyglet.window.Window):
         self.camera.following = False
         self.draw_tool.start(stroke)
         self.draw_status = ""
+        self.menu.show("Tracks")  # its drawing tools: undo, close the loop, save
 
     def continue_drawing(self) -> None:
         """Carry on from the end of the track on show, if it's open."""
@@ -383,12 +393,22 @@ class Viewer(pyglet.window.Window):
         env.settings = env.settings.replace(drift=on)
         env.car_drift[:] = on
 
+    def set_obstacles(self, kind: int) -> None:
+        """0: a clear track, 1: cones, tyres and the like standing on it, 2: people walking."""
+        if self.training is not None:
+            return
+        self._rebuild_env(obstacles=OBSTACLE_KINDS[kind])
+
     def set_cars(self, n: int) -> None:
         """How many cars share the track here. Training uses its own number."""
         if self.training is not None or n == self.env.n:
             return
+        self._rebuild_env(cars=n)
+
+    def _rebuild_env(self, **change: Any) -> None:
         old = self.env
-        self.env = BatchedEnv(old.car, old.track, old.settings.replace(cars=n))
+        n = change.get("cars", old.n)
+        self.env = BatchedEnv(old.car, old.track, old.settings.replace(**change))
         self.env.set_rewards(
             RewardWeights(**dict(zip(rewards.TERMS, map(float, old.weights), strict=True)))
         )
@@ -518,7 +538,7 @@ class Viewer(pyglet.window.Window):
     def _layout_ui(self, rebuild: bool = False) -> None:
         ui, margin = self.ui_scale, PAD * self.ui_scale
         # cards along the top: the bottom belongs to the menu and its panels
-        for card, right in ((self.hud, False), (self.draw_card, False), (self.train_card, True)):
+        for card, right in ((self.hud, False), (self.train_card, True)):
             w, h = card.measure(ui)
             x = self.width - w - margin if right else margin
             card.place(x, self.height - h - margin, w, h, ui)
@@ -530,7 +550,7 @@ class Viewer(pyglet.window.Window):
         if rebuild:
             self.menu.delete()
             self.menu.build(self.ui_batch, None)
-            for card in (self.hud, self.draw_card, self.train_card):
+            for card in (self.hud, self.train_card):
                 card.delete()
             if self.training is not None:
                 self.train_card.build(self.ui_batch, None)
@@ -818,16 +838,12 @@ class Viewer(pyglet.window.Window):
     def _show_cards(self) -> None:
         """Each card built only while it has something to show."""
         drawing = self.draw_tool.active
-        for card, wanted in ((self.hud, not drawing), (self.draw_card, drawing)):
-            if wanted and not card.built:
-                card.build(self.ui_batch, None)
-            elif card.built and not wanted:
-                card.delete()
-        if drawing:
-            status = self.draw_tool.status() or "hold the left button and draw"
-            keys = "Enter save   L close loop   Ctrl+Z undo   Esc drop"
-            self.draw_card.show("Drawing a track", "", [(status, ""), (keys, "")])
-        else:
+        # while drawing, the Tracks panel shows the drawing's state and tools instead
+        if drawing and self.hud.built:
+            self.hud.delete()
+        elif not drawing:
+            if not self.hud.built:
+                self.hud.build(self.ui_batch, None)
             self.hud.show(self.hud_info())
         if self.training is not None:
             phases = {"starting": "getting ready", "training": "learning", "saving": "saving"}

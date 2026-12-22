@@ -158,6 +158,22 @@ def test_menu_clicks():
     assert not menu.on_mouse_press(790, 590, 1, 0)  # and now the world gets the click
 
 
+def test_a_pinned_panel_stays_and_moves_out_of_the_way():
+    menu, _ = make_menu()
+    drawing = [False]
+    menu.pinned = lambda: drawing[0]
+    menu.show("B")
+    drawing[0] = True
+    menu.refresh_panel()
+    panel = menu.panel
+    assert panel is not None and panel.rect.y + panel.rect.h >= 589  # docked at the top
+    assert not menu.on_mouse_press(100, 300, 1, 0)  # the world gets clicks outside it
+    assert not menu.on_key_press(KEY_ESCAPE, 0)  # and Esc
+    assert menu.open == 1
+    drawing[0] = False
+    assert menu.on_mouse_press(100, 300, 1, 0) and menu.open is None
+
+
 def test_panel_stays_inside_a_small_window():
     menu, _ = make_menu()
     menu.layout(200, 150, 2.0)
