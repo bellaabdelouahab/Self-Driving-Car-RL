@@ -72,13 +72,21 @@ def fix_disturbances(ref: BatchedEnv) -> None:
 
 
 @pytest.mark.parametrize(
-    "drift, disturbed", [(False, False), (True, False), (False, True), (True, True)]
+    "drift, disturbed, around",
+    [
+        (False, False, False),
+        (True, False, False),
+        (False, True, False),
+        (True, True, False),
+        (True, False, True),
+    ],
 )
-def test_steps_like_the_numpy_env(drift: bool, disturbed: bool) -> None:
+def test_steps_like_the_numpy_env(drift: bool, disturbed: bool, around: bool) -> None:
+    layout = {"fov_deg": 360.0, "front_share": 0.6, "rear_sensor": True} if around else {}
     s = EnvSettings(
         cars=8,
         drift=drift,
-        lidar=LidarSettings(noise=0.0),
+        lidar=LidarSettings(noise=0.0, **layout),
         surface=SurfaceSettings(patches_per_10m=0.5 if drift else 0.0),
         disturbances=DISTURBED if disturbed else DisturbanceSettings(),
     )

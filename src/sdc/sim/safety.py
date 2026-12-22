@@ -53,8 +53,10 @@ def clearance(
         curvature = np.tan(np.asarray(steer) * env.params.max_steer) / env.params.wheelbase
     bend = curvature[:, None] * px**2 / 2  # the arc's sideways drift at px
     hit = d < env.settings.lidar.max_range * 0.999
-    # a hit stands for the wall halfway to the next beam, which can be wider than the car
-    gap = d * (angles[1] - angles[0] if len(angles) > 1 else 0.0) / 2
+    # a hit stands for the wall halfway to the next beam, which can be wider than the car;
+    # beams can be unevenly spaced, so the wider side counts
+    steps = np.diff(angles) if len(angles) > 1 else np.zeros(1)
+    gap = d * np.maximum(np.append(steps, steps[-1]), np.append(steps[0], steps))[: len(angles)] / 2
     wide = env.params.width / 2 + corridor + gap
     if reach is not None:
         wide = wide + np.asarray(reach)[:, None]

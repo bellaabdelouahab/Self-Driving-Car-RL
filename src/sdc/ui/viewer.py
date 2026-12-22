@@ -599,10 +599,10 @@ class Viewer(pyglet.window.Window):
     def _place_cars(self) -> None:
         sc, i = self.scene, self.focus
         # LiDAR of the focused car
-        origin, ends = sc.beams(i)
-        o, e = self.to_screen(origin), self.to_screen(ends)
-        for line, hit, (ex, ey) in zip(self.beams, self.hits, e, strict=True):
-            line.x, line.y, line.x2, line.y2 = o[0], o[1], ex, ey
+        starts, ends = sc.beams(i)
+        o, e = self.to_screen(starts), self.to_screen(ends)
+        for line, hit, (ox, oy), (ex, ey) in zip(self.beams, self.hits, o, e, strict=True):
+            line.x, line.y, line.x2, line.y2 = ox, oy, ex, ey
             hit.position = (ex, ey)
         # cars, scaled so the image's opaque box matches the car's length and width
         _, _, bw, bh = self.box
