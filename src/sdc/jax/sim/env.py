@@ -71,6 +71,9 @@ class JaxEnv:
         self.context = jnp.asarray(np.tile(ref.context, (cars, 1)))
         # the car's part and the drift flag; the reward weights follow, per car (`contexts`)
         self.car_context = jnp.asarray(ref.context[0, : -len(rewards.TERMS)])
+        # with random grip the car knows its own, as the NumPy env tells it (context column 3)
+        self.grip_slot = 3 if s.randomise.active else None
+        self.mu = p.mu
         self.weights = s.rewards.vector()
         self.grip = tuple(float(v) for v in grip_params(p))
         self.drift = tuple(float(v) for v in drift_params(p, s.blend_speed))
@@ -311,10 +314,13 @@ class JaxEnv:
             obs, terms, terminated, truncated, final_obs, end, episode_progress, episode_laps
         )
 
-    def contexts(self, weights: jax.Array) -> jax.Array:
-        """`BatchedEnv.context` for cars driving with their own reward weights (rows, T)."""
+    def contexts(self, weights: jax.Array, grip: jax.Array | None = None) -> jax.Array:
+        """`BatchedEnv.context` for cars driving with their own reward weights (rows, T) and
+        tyre grip factors (rows,)."""
         w = weights / jnp.abs(weights).sum(axis=-1, keepdims=True)
         car = jnp.broadcast_to(self.car_context, (*w.shape[:-1], self.car_context.shape[0]))
+        if self.grip_slot is not None and grip is not None:
+            car = car.at[..., self.grip_slot].set(self.mu * grip - 1)
         return jnp.concatenate([car, w], axis=-1).astype(jnp.float32)
 
     def reward(self, terms: jax.Array) -> jax.Array:
