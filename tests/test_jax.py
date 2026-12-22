@@ -35,6 +35,7 @@ def as_cars(ref: BatchedEnv, slots: int = 1) -> Cars:
     st = ref.state
     discs = np.tile([1e6, 1e6, 0.0], (ref.n, slots, 1))
     discs[:, : len(ref.discs)] = ref.discs
+    past = np.stack(list(ref._past), axis=1) if ref._past else np.zeros((ref.n, 0, ref.frame_size))
     return Cars(
         *(jnp.asarray(getattr(st, f), jnp.float32) for f in STATE),
         track=jnp.zeros(ref.n, jnp.int32),
@@ -55,6 +56,7 @@ def as_cars(ref: BatchedEnv, slots: int = 1) -> Cars:
         hidden=jnp.asarray(ref.hidden),
         grip=jnp.asarray(ref.car_factors[:, 1], jnp.float32),
         discs=jnp.asarray(discs, jnp.float32),
+        past=jnp.asarray(past, jnp.float32),
     )
 
 
@@ -78,16 +80,17 @@ def fix_disturbances(ref: BatchedEnv) -> None:
 
 
 @pytest.mark.parametrize(
-    "drift, disturbed, grip",
+    "drift, disturbed, grip, history",
     [
-        (False, False, False),
-        (True, False, False),
-        (False, True, False),
-        (True, True, False),
-        (True, False, True),
+        (False, False, False, 0),
+        (True, False, False, 0),
+        (False, True, False, 0),
+        (True, True, False, 0),
+        (True, False, True, 0),
+        (True, True, False, 4),
     ],
 )
-def test_steps_like_the_numpy_env(drift: bool, disturbed: bool, grip: bool) -> None:
+def test_steps_like_the_numpy_env(drift: bool, disturbed: bool, grip: bool, history: int) -> None:
     s = EnvSettings(
         cars=8,
         drift=drift,
@@ -95,6 +98,7 @@ def test_steps_like_the_numpy_env(drift: bool, disturbed: bool, grip: bool) -> N
         surface=SurfaceSettings(patches_per_10m=0.5 if drift else 0.0),
         disturbances=DISTURBED if disturbed else DisturbanceSettings(),
         randomise=RandomiseSettings(grip=(0.5, 1.3)) if grip else RandomiseSettings(),
+        history=history,
     )
     track = TrackPool(2, seed=3).tracks[1]
     car = Car.builtin("drifter" if drift else "red")
@@ -122,7 +126,8 @@ def test_steps_like_the_numpy_env(drift: bool, disturbed: bool, grip: bool) -> N
         # on a segment boundary float32 can pick the neighbour, whose heading and offset from
         # the centre line differ a little
         boundary = np.asarray(cars.segment) != ref.segment
-        obs[boundary, -2:] = r.obs[boundary, -2:]
+        f = ref.frame_size
+        obs[boundary, f - 2 : f] = r.obs[boundary, f - 2 : f]
         assert obs[live] == pytest.approx(r.obs[live], abs=2e-3)
         assert np.asarray(out.terms) == pytest.approx(r.terms, abs=2e-3)
     assert ended > 0  # the comparison covered crashes too
@@ -231,6 +236,12 @@ def test_a_car_knows_its_random_grip_as_the_numpy_env_tells_it() -> None:
     before = ref.context[:, 3].copy()
     ref.tune(Tuning(grip=0.7))  # changing the tyres in the app tells the driver too
     assert ref.context[:, 3] == pytest.approx(0.7 * (before + 1) - 1)
+    # or it isn't told, and has to feel it
+    s = s.replace(randomise=s.randomise.replace(told=False))
+    ref, env = BatchedEnv(car, track, s, seed=1), JaxEnv(car, [track], s, 6)
+    ref.reset()
+    assert np.asarray(env.contexts(weights, grip)) == pytest.approx(ref.context, abs=1e-6)
+    assert (ref.context[:, 3] == ref.context[0, 3]).all()
 
 
 def test_relabel_matches_the_numpy_one() -> None:
@@ -415,3 +426,19 @@ def test_every_car_starts_clear_of_its_own_obstacles() -> None:
     assert (
         len({tuple(np.round(row[r][:, :2].ravel(), 3)) for row, r in zip(d, real, strict=True)}) > 8
     )
+
+
+def test_history_holds_what_the_car_saw_earlier() -> None:
+    s = EnvSettings(cars=4, history=4, history_seconds=1.0)
+    env = BatchedEnv(Car.builtin(), TrackPool(1, seed=3).tracks[0], s, seed=0)
+    f, stride = env.frame_size, s.history_stride
+    assert env.obs_size == 5 * f and stride == 5  # 20 agent steps a second
+    obs = env.reset()
+    assert (obs[:, f:] == np.tile(obs[:, :f], 4)).all()  # a fresh car remembers its start
+    frames, rng = [obs[:, :f]], np.random.default_rng(0)
+    for _ in range(30):
+        out = env.step(np.column_stack([rng.uniform(-0.3, 0.3, 4), np.full(4, 0.6), np.zeros(4)]))
+        assert not (out.terminated | out.truncated).any()
+        frames.append(out.obs[:, :f])
+    for k in range(1, 5):
+        assert (out.obs[:, k * f : (k + 1) * f] == frames[-1 - k * stride]).all()
