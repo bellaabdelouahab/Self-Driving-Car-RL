@@ -8,7 +8,13 @@ from sdc.__main__ import main
 from sdc.agents.ddqn import DDQNSettings
 from sdc.settings import SettingsError
 from sdc.sim.env import EnvSettings
-from sdc.training.library import import_run, list_runs, load_episodes, read_run
+from sdc.training.library import (
+    import_run,
+    install_builtin,
+    list_runs,
+    load_episodes,
+    read_run,
+)
 from sdc.training.trainer import Trainer, TrainSettings
 from sdc.ui.playback import PAUSE_AT_END, Playback
 
@@ -112,7 +118,7 @@ def test_broken_settings_never_land_in_the_library(tmp_path):
 def test_cli_lists_and_imports(run, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("SDC_DATA_DIR", str(tmp_path))
     assert main(["runs"]) == 0
-    assert "no runs" in capsys.readouterr().out
+    assert "racer" in capsys.readouterr().out  # the built-in driver is always there
     assert main(["import", str(run / "tiny")]) == 0
     assert main(["runs"]) == 0
     assert "tiny" in capsys.readouterr().out
@@ -147,3 +153,24 @@ def test_evaluation_drives_can_outlast_training_episodes(tmp_path, monkeypatch):
     assert [env.episode_seconds for env in seen] == [4.0]
     with pytest.raises(SettingsError):
         TrainSettings(eval_seconds=0.0).validate()
+
+
+def test_the_builtin_racer_installs_once_and_drives(tmp_path):
+    from sdc.agents.policy import load_player
+    from sdc.sim.car import Car
+    from sdc.sim.env import BatchedEnv
+    from sdc.sim.track_gen import TrackPool
+
+    assert install_builtin(tmp_path) == ["racer"]
+    assert install_builtin(tmp_path) == []
+    info = read_run(tmp_path / "racer")
+    assert info.recorded() and info.best is not None and info.best["laps"] > 8
+    settings = TrainSettings.load(tmp_path / "racer" / "settings.json")
+    env = BatchedEnv(
+        Car.builtin(settings.car), TrackPool(1, seed=0).tracks[0], settings.env.replace(cars=2)
+    )
+    player = load_player(
+        tmp_path / "racer" / "best.keras", env.obs_size, env.context_size, settings.sac
+    )
+    obs = env.reset()
+    assert player.act(obs, env.context, deterministic=True).shape == (2, 3)
