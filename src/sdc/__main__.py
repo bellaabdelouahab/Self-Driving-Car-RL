@@ -26,16 +26,16 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--settings", help="TrainSettings JSON file to start from")
     view = commands.add_parser("view", help="watch a trained policy drive")
     view.add_argument("run", nargs="?", help="run name; without it the cars just sit there")
-    view.add_argument("--cars", type=int, default=8)
+    view.add_argument("--cars", type=int, default=1, help="copies of the driver on the track")
     view.add_argument("--screenshot", help="save a frame (or a clip, for .gif) and quit")
     view.add_argument("--after", type=float, default=5.0, help="seconds to run before saving")
     view.add_argument("--follow", action="store_true", help="start following the first car")
     view.add_argument("--train-settings", help="settings file for Teach > Start training")
     demo = commands.add_parser("demo", help="watch the built-in racer drive")
-    demo.add_argument("--cars", type=int, default=4)
+    demo.add_argument("--cars", type=int, default=1, help="copies of the driver on the track")
     drive = commands.add_parser("drive", help="drive a car yourself (arrows, Space)")
     drive.add_argument("run", nargs="?", help="a run whose policy drives the other cars")
-    drive.add_argument("--cars", type=int, help="cars on track (default 1, or 4 with a run)")
+    drive.add_argument("--cars", type=int, help="cars (default 1, or 2 with a run)")
     for p in (view, drive):  # names as in ui/themes.py, listed here so --help stays fast
         p.add_argument("--theme", choices=THEME_NAMES, default="circuit", help="track look")
     commands.add_parser("runs", help="list the runs in the data folder")
@@ -333,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
         from sdc.ui.viewer import watch
 
         policy = runs_dir() / args.run / "best.keras" if args.run else None
-        cars = args.cars or (4 if args.run else 1)
+        cars = args.cars or (2 if args.run else 1)
         watch(policy, cars=cars, human=True, run_settings=run_settings(args.run), theme=args.theme)
     elif args.command == "runs":
         list_runs()

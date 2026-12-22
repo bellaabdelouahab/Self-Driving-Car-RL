@@ -55,7 +55,7 @@ from sdc.ui.scene import Scene
 from sdc.ui.themes import DEFAULT, Theme, bake, get_theme
 from sdc.ui.training import LocalTraining
 from sdc.ui.welcome import Welcome
-from sdc.ui.widgets import PAD
+from sdc.ui.widgets import ACCENT, PAD
 
 if TYPE_CHECKING:  # TensorFlow takes seconds to load; driving and drawing don't need it
     from sdc.agents.base import Agent
@@ -168,6 +168,10 @@ class Viewer(pyglet.window.Window):
         self.beams: list[shapes.Line] = []
         self.hits: list[shapes.Circle] = []
         self.cars: list[pyglet.sprite.Sprite] = []
+        # a ring under the watched car, shown when other cars share the track
+        self.marks = pyglet.graphics.Batch()
+        self.ring = shapes.Arc(0, 0, 10, thickness=3, color=ACCENT[:3], batch=self.marks)
+        self.ring.opacity = 200
         self.camera = Camera(self.width, self.height)
         self._build_track()
         self.fit()
@@ -401,6 +405,18 @@ class Viewer(pyglet.window.Window):
 
     def next_car(self) -> None:
         self.focus = (self.focus + 1) % self.scene.n
+
+    def pick_car(self, x: float, y: float) -> bool:
+        """Watch the car under the cursor, if there is one."""
+        sc = self.shown()
+        if sc.n < 2 or self.draw_tool.active:
+            return False
+        d = np.hypot(*(self.to_screen(np.column_stack([sc.x, sc.y])) - (x, y)).T)
+        k = int(np.argmin(d))
+        if d[k] > max(20.0, self.env.params.length * self.camera.scale):
+            return False
+        self.focus = k
+        return True
 
     def set_paused(self, on: bool) -> None:
         self.paused = on
@@ -766,12 +782,12 @@ class Viewer(pyglet.window.Window):
         """What the HUD card shows about the watched car."""
         sc, i = self.scene, min(self.focus, self.scene.n - 1)
         dt, pb = self.env.agent_dt, self.playback
-        of = f"car {i + 1} of {sc.n}"
+        of = f"ringed car, {sc.n - 1} faded copies" if sc.n > 1 else ""
         note, track = "", f"track {self.track_index + 1} of {len(self.tracks)}"
         key: Hashable
         if pb is not None:
             now, key = pb.t * dt, ("replay", pb.run.name, pb.transitions, pb.track)
-            role, detail = "Replay", f"{pb.run.name}, {of}"
+            role, detail = "Replay", ", ".join(filter(None, [pb.run.name, of]))
             track = f"a test drive, track {pb.track + 1} of {len(pb.episodes)}"
         elif self.training is not None:
             now, key = 0.0, None
@@ -783,7 +799,7 @@ class Viewer(pyglet.window.Window):
                 role, detail = "You", "car 1, arrows and Space"
             elif self.agent is not None:
                 role = "AI driver"
-                detail = f"{self.driver_name}, {of}" if self.driver_name else of
+                detail = ", ".join(filter(None, [self.driver_name, of]))
             else:
                 role, detail = "No driver yet", of
         self.lap_timer.update(sc.laps, now, key)
@@ -842,6 +858,7 @@ class Viewer(pyglet.window.Window):
         self.focus = min(self.focus, self.scene.n - 1)
         self._match_shapes()
         self._place_cars()
+        self.marks.draw()
         self.dynamic.draw()
         self._draw_ui()
 
@@ -873,7 +890,13 @@ class Viewer(pyglet.window.Window):
                 scale_x=p.width * self.camera.scale / bw,
                 scale_y=p.length * self.camera.scale / bh,
             )
-            sprite.opacity = 255 if k == i else 140
+            # the others are copies of the same driver, faded so the watched one stands out
+            main = k == i
+            sprite.opacity = 255 if main else 85
+            sprite.color = (255, 255, 255) if main else (150, 165, 190)
+        self.ring.visible = sc.n > 1
+        self.ring.position = (float(screen[i, 0]), float(screen[i, 1]))
+        self.ring.radius = float(0.75 * p.length * self.camera.scale + 4)
 
     # --- input ---
 
@@ -941,6 +964,7 @@ class CameraControls:
         self.viewer = viewer
 
     def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> bool:
+        self.viewer.pick_car(x, y)
         return True  # take the press so the drag that follows comes here
 
     def on_mouse_drag(self, x: int, y: int, dx: int, dy: int, *_: int) -> None:
@@ -992,7 +1016,7 @@ def saved_tracks() -> list[Track]:
 
 def watch(
     policy: Path | None,
-    cars: int = 8,
+    cars: int = 1,
     seed: int = 0,
     screenshot: Path | None = None,
     after: float = 5.0,
