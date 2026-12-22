@@ -6,7 +6,20 @@ import math
 from typing import Any
 
 Color = tuple[int, int, int, int]
-KINDS = ("watch", "drive", "teach", "tracks", "settings", "help")
+KINDS = (
+    "watch",
+    "drive",
+    "train",
+    "tracks",
+    "car",
+    "settings",
+    "help",
+    "close",
+    "left",
+    "right",
+    "down",
+    "up",
+)
 
 
 def draw(
@@ -29,7 +42,7 @@ def draw(
         out.append(shapes.Circle(cx, cy, 0.12 * s, **kw))
         out.append(shapes.Line(cx - 0.44 * s, cy, cx + 0.44 * s, cy, thickness=0.1 * s, **kw))
         out.append(shapes.Line(cx, cy, cx, cy - 0.44 * s, thickness=0.1 * s, **kw))
-    elif kind == "teach":  # rising bars: getting better
+    elif kind == "train":  # rising bars: getting better
         for k, h in enumerate((0.38, 0.64, 0.92)):
             x = cx - 0.46 * s + k * 0.34 * s
             out.append(shapes.Rectangle(x, cy - 0.46 * s, 0.24 * s, h * s, **kw))
@@ -67,6 +80,34 @@ def draw(
                 **kw,
             )
         )
+    elif kind == "car":  # a car from above: body, windscreen, four wheels
+        for dx in (-0.3, 0.3):
+            for dy in (-0.26, 0.26):
+                w = shapes.Rectangle(0, 0, 0.14 * s, 0.24 * s, **kw)
+                w.anchor_position = (0.07 * s, 0.12 * s)
+                w.position = (cx + dx * s, cy + dy * s)
+                out.append(w)
+        body = shapes.RoundedRectangle(
+            cx - 0.24 * s, cy - 0.48 * s, 0.48 * s, 0.96 * s, radius=0.14 * s, **kw
+        )
+        out.append(body)
+        glass = shapes.Rectangle(cx - 0.16 * s, cy + 0.08 * s, 0.32 * s, 0.16 * s, **kw)
+        glass.color = (30, 32, 38, color[3])
+        out.append(glass)
+    elif kind == "close":  # a cross
+        a = 0.3 * s
+        out.append(shapes.Line(cx - a, cy - a, cx + a, cy + a, thickness=0.12 * s, **kw))
+        out.append(shapes.Line(cx - a, cy + a, cx + a, cy - a, thickness=0.12 * s, **kw))
+    elif kind in ("left", "right", "down", "up"):  # a chevron pointing that way
+        a = 0.22 * s
+        turn = {"right": 0, "up": 90, "left": 180, "down": 270}[kind]
+        c, n = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        tip = (cx + c * a, cy + n * a)
+        for side in (1, -1):
+            # the two arms run back from the tip, at right angles to each other
+            bx = cx - c * a - side * n * 1.6 * a
+            by = cy - n * a + side * c * 1.6 * a
+            out.append(shapes.Line(bx, by, *tip, thickness=0.11 * s, **kw))
     else:
         raise ValueError(f"no icon called {kind}")
     return out
