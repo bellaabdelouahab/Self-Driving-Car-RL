@@ -324,6 +324,59 @@ class Button(Widget):
             key.position = (x + label.content_width + PAD * ui, r.y + r.h / 2, 0)
 
 
+class BigButton(Button):
+    """The panel's main action: taller, larger text, in the accent colour."""
+
+    def __init__(self, text: str, on_click: Callable[[], None] | None = None) -> None:
+        super().__init__(text, on_click)
+        self.active = True
+
+    def _content_width(self, ui: float) -> float:
+        return text_width(self.caption(), ui, FONT * 1.15, bold=True)
+
+    def measure(self, ui: float) -> tuple[float, float]:
+        return self._content_width(ui) + 4 * PAD * ui, 1.6 * ROW * ui
+
+    def refresh(self) -> None:
+        super().refresh()
+        if self.built:
+            label = self.shapes[1]
+            label.font_size, label.weight = FONT * 1.15 * self.ui, "bold"
+            label.anchor_x = "center"
+            label.position = (self.rect.x + self.rect.w / 2, self.rect.y + self.rect.h / 2, 0)
+
+    def set_text(self, text: str) -> None:
+        if text != self.text:
+            self.text = text
+            self.refresh()
+
+
+class Switch(Widget):
+    """Shows one of its children at a time, e.g. a panel's normal and drawing tools."""
+
+    def __init__(self, *options: Widget) -> None:
+        super().__init__()
+        self.options, self.which = list(options), 0
+
+    def show(self, index: int) -> bool:
+        """Switch to `index`; True if that changed what's shown (lay the panel out again)."""
+        if index == self.which:
+            return False
+        self.options[self.which].delete()
+        self.which = index
+        return True
+
+    def children(self) -> Sequence[Widget]:
+        return (self.options[self.which],)
+
+    def measure(self, ui: float) -> tuple[float, float]:
+        return self.options[self.which].measure(ui)
+
+    def place(self, x: float, y: float, w: float, h: float, ui: float) -> None:
+        super().place(x, y, w, h, ui)
+        self.options[self.which].place(x, y, w, h, ui)
+
+
 class FlatButton(Button):
     """A button with no face until the mouse is over it, e.g. a panel's close button."""
 
@@ -355,10 +408,27 @@ class FoldButton(FlatButton):
 
 
 class TabButton(FlatButton):
-    """A tab in the bottom menu: dim text, and an accent bar over the open one."""
+    """A big button in the bottom bar: an icon and a word, with an accent bar over the open one.
+    Without text it's just the icon (settings, help)."""
+
+    ICON = 20  # points
+
+    def __init__(
+        self, text: str, on_click: Callable[[], None] | None = None, icon: str = ""
+    ) -> None:
+        super().__init__(text, on_click)
+        self.icon = icon
+        self.icon_shapes: list[Any] = []
+
+    def _content_width(self, ui: float) -> float:
+        width = self.ICON * ui if self.icon else 0.0
+        if self.text:
+            width += (PAD * ui if self.icon else 0) + text_width(self.text, ui, FONT * 1.15, True)
+        return width
 
     def measure(self, ui: float) -> tuple[float, float]:
-        return self._content_width(ui) + 4 * PAD * ui, ROW * ui * 1.5
+        side = 3 if self.text else 2.2
+        return self._content_width(ui) + side * PAD * ui, ROW * ui * 1.9
 
     def make(self) -> None:
         super().make()
@@ -367,18 +437,40 @@ class TabButton(FlatButton):
     def text_color(self) -> Color:
         return TEXT if self.active or self.hovered else DIM
 
-    def key_color(self) -> Color:
-        return FAINT
+    def delete(self) -> None:
+        for shape in self.icon_shapes:
+            shape.delete()
+        self.icon_shapes = []
+        super().delete()
 
     def refresh(self) -> None:
-        super().refresh()
-        if self.built:
-            face, label, _, bar = self.shapes
-            label.weight = "bold" if self.active else "normal"
-            r, thick = self.rect, 3 * self.ui
-            _fit(face, Rect(r.x, r.y + thick, r.w, r.h - 2 * thick))
-            _fit(bar, Rect(r.x + PAD * self.ui, r.y + r.h - thick, r.w - 2 * PAD * self.ui, thick))
-            bar.visible = self.active
+        if not self.built:
+            return
+        face, label, key, bar = self.shapes
+        r, ui = self.rect, self.ui
+        thick = 3 * ui
+        _fit(face, Rect(r.x + 2 * ui, r.y + PAD * ui * 0.6, r.w - 4 * ui, r.h - 1.2 * PAD * ui))
+        face.color = self.base_color()
+        _fit(bar, Rect(r.x + PAD * ui, r.y + r.h - thick, r.w - 2 * PAD * ui, thick))
+        bar.visible = self.active
+        key.text = ""
+        label.text, label.font_size, label.color = self.text, FONT * 1.15 * ui, self.text_color()
+        label.weight = "bold"
+        x = r.x + (r.w - self._content_width(ui)) / 2
+        cy = r.y + r.h / 2
+        for shape in self.icon_shapes:
+            shape.delete()
+        self.icon_shapes = []
+        if self.icon:
+            from sdc.ui import icons
+
+            size = self.ICON * ui
+            color = ACCENT if self.active else self.text_color()
+            self.icon_shapes = icons.draw(
+                self.icon, x + size / 2, cy, size, color, self.batch, self._group(3)
+            )
+            x += size + PAD * ui
+        label.position = (x, cy, 0)
 
 
 class Cycle(Button):
@@ -775,7 +867,7 @@ class Panel(Widget):
             _fit(edge, self.rect)
             _fit(face, self.rect, inset=max(self.ui, 1))
             v, need = self.view, self.view.h + self.overflow
-            thumb.visible = self.overflow > 0
+            thumb.visible = self.overflow > 0.5  # not for rounding errors
             if need > 0:
                 h = v.h * v.h / need
                 y = v.y + (v.h - h) * (1 - self.scroll / max(self.overflow, 1e-9))

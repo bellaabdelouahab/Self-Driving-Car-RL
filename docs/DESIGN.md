@@ -595,30 +595,30 @@ Later: overlay several episodes as ghost cars, and play a live stream from a clo
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │ ┌─────────────┐                              ┌─────────────┐ │
-│ │ AI DRIVER   │      track and car view      │ Training    │ │
-│ │ 6.4 m/s     │      (zoom, pan, follow)     │ Steps  ...  │ │
-│ │ LAP 2  0:02 │                              │ Score  ...  │ │
+│ │ AI DRIVER   │      track and car view      │ Teaching    │ │
+│ │ 6.4 m/s     │      (zoom, pan, follow)     │ Done   12%  │ │
+│ │ LAP 2  0:02 │                              │ Best   1.4  │ │
 │ └─────────────┘                              └─────────────┘ │
 │    ┌──── Teach a new driver ────────────┐                     │
 │    │ [Race] [Smooth] [Drift]            │                     │
-│    │ [ Start training ]                 │                     │
-│    │ Paused  [1x] [4x] [max]            │                     │
-│    │ Advanced: reward weights   show    │                     │
+│    │ [      Start teaching       ]      │                     │
+│    │ More options               show    │                     │
 │    └────────────────────────────────────┘                     │
 ├──────────────────────────────────────────────────────────────┤
-│  Watch 1   Drive 2   Teach 3   Tracks 4     P pause …  View 5 │
+│  ▶ Watch   ◎ Drive   ▮ Teach   ⚑ Tracks                ?   ⚙  │
 └──────────────────────────────────────────────────────────────┘
 ```
 
-The menu is organised by what you want to do, in plain words; keys 1-5 open the panels and show as faint hints. Opened with nothing to watch (`sdc view` without a run), the window starts on a welcome screen with the four modes as big choices; Esc or a click outside dismisses it. The top-left HUD shows who drives the watched car, its speed (m/s and km/h), its lap, the time into this lap and its best lap (replays and the window's own cars; training shows how far round instead), and a paused badge.
+The bar has four big buttons with drawn icons, named for what you want to do, plus a help button (the keyboard shortcuts) and a settings gear on the right. No jargon by default: each panel has one obvious main button and two or three simple choices, and everything else folds away under **More options**. Keys 1-4 open the modes and H the help, but the bar doesn't show them. Opened with nothing to watch (`sdc view` without a run), the window starts on a welcome screen with the four modes as big choices; Esc or a click outside dismisses it. The top-left HUD shows who drives the watched car, its speed (m/s and km/h), its lap, the time into this lap and its best lap (training shows how far round instead), and a paused badge. A panel taller than the window scrolls.
 
-| Menu | Contents |
-|---|---|
-| **Watch** | Runs in the library: watch one drive live, replay its best test or any point in training; pause, speed, follow and chase camera, next car and track |
-| **Drive** | Drive car 1 with the keyboard (arrows, Space = handbrake), steering feel, car profile, drift physics, record as demonstration |
-| **Teach** | A goal preset (Race, Smooth, Drift) sets the reward weights; start/stop training, tracks to practise on, pause and speed; the raw weight sliders and a live breakdown of the reward terms fold away under Advanced |
-| **Tracks** | Next track, random track, draw new, continue from the end, undo/redo, close loop, save, width |
-| **View** | Number of cars, next car, sensor beams, follow camera, fit view, interface size |
+| Panel | Shown | Under More options |
+|---|---|---|
+| **Watch** | The driver in plain words (laps a minute on new tracks, hours of practice), **Watch it drive** (loads its policy on a thread), speed, camera: whole track / follow / behind the car | Replay its best test, earlier / later test, stop replay, next car, next track, pause |
+| **Drive** | **Start driving** / **Stop driving**, the keys in one line, camera | Steering sensitivity, turn speed, slippery tyres (drift physics), record my drive |
+| **Teach** | Goal: Race, Smooth or Drift with a line about it, **Start teaching**; while it runs, how long and the best test so far | Tracks to practise on, pause, speed, the reward weight sliders and a live breakdown |
+| **Tracks** | Next track, new random track, **Draw my own**, the look (Circuit, Street, Rally, Night); while drawing: undo, redo, close the loop, cancel, **Save track**, road width | Carry on drawing the track on show |
+| **Settings** (gear) | Cars on the track, track look, show what the car senses, text size | |
+| **Help** (?) | The keyboard shortcuts | |
 
 **Speed** (local training):
 - **1×** throttles training to real time so it can be watched as it learns.

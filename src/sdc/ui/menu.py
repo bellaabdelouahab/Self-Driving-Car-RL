@@ -1,7 +1,8 @@
 """The bottom menu: a row of modes, each opening its panel above it (design 12.3).
 
-One panel is open at a time. Number keys 1..n toggle the panels; Esc or a click outside closes
-the open one. It's an input layer (see ui/input.py) and doesn't import pyglet's window, so it
+One panel is open at a time. Number keys 1..n toggle the panels (they're not shown: the bar is
+for people who click), H the help panel; Esc or a click outside closes the open one. It's an
+input layer (see ui/input.py) and doesn't import pyglet's window, so it
 can be tested without a display.
 """
 
@@ -13,22 +14,18 @@ from functools import partial
 from typing import Any
 
 from sdc.ui.widgets import (
-    FAINT,
     GAP,
     PAD,
     ROW,
-    SMALL,
     Box,
-    Label,
     Panel,
     Rect,
     TabButton,
     Widget,
 )
 
-KEY_1, KEY_ESCAPE = 0x31, 0xFF1B  # pyglet.window.key._1 and ESCAPE
+KEY_1, KEY_H, KEY_ESCAPE = 0x31, 0x68, 0xFF1B  # pyglet.window.key._1, H and ESCAPE
 PANEL_MIN_WIDTH = 300  # points
-HINT = "P pause   F fit   C follow   Tab next car   Esc close"
 
 
 @dataclass
@@ -39,6 +36,8 @@ class Tab:
     title: str = ""  # the panel's title, when it should say more than the tab
     about: str = ""  # one line under the title
     right: bool = False  # sits at the right end of the bar, apart from the modes
+    icon: str = ""  # see ui/icons.py
+    icon_only: bool = False  # the bar shows just the icon
 
 
 class Bar(Widget):
@@ -80,11 +79,11 @@ class BottomMenu:
     def __init__(self, tabs: list[Tab]) -> None:
         self.tabs = tabs
         self.buttons = [
-            TabButton(t.name, partial(self.toggle, i), key=str(i + 1)) for i, t in enumerate(tabs)
+            TabButton("" if t.icon_only else t.name, partial(self.toggle, i), t.icon)
+            for i, t in enumerate(tabs)
         ]
         self.strip = Bar(self.buttons, [t.right for t in tabs])
         self.bar = Box(self.strip)
-        self.hint = Label(HINT, FAINT, size=SMALL)
         self.panels = [
             Panel(t.title or t.name, t.body, on_close=self.close, subtitle=t.about) for t in tabs
         ]
@@ -92,7 +91,6 @@ class BottomMenu:
         self.pressed: Widget | None = None
         self.hovered: Widget | None = None
         self.size, self.ui = (0.0, 0.0), 1.0
-        self.hint_visible = True
         self.pixel_ratio = 1.0  # framebuffer pixels per window pixel, for clipping panels
         self.keep_clear: Rect | None = None  # e.g. the HUD: a tall panel moves aside for it
         self.batch: Any = None
@@ -138,10 +136,6 @@ class BottomMenu:
         self.size, self.ui = (width, height), ui
         bar_h = self.bar.measure(ui)[1]
         self.bar.place(0, 0, width, bar_h, ui)
-        hint_w, hint_h = self.hint.measure(ui)
-        start, end = self.strip.gap()
-        self.hint.place(end - hint_w - PAD * ui, (bar_h - hint_h) / 2, hint_w, hint_h, ui)
-        self.hint_visible = end - hint_w - PAD * ui > start + 2 * PAD * ui
         panel = self.panel
         if panel is None:
             return
@@ -160,15 +154,11 @@ class BottomMenu:
     def build(self, batch: Any, group: Any) -> None:
         self.batch, self.group = batch, group
         self.bar.build(batch, group)
-        self.hint.build(batch, group)
-        if not self.hint_visible:
-            self.hint.delete()  # the window is too narrow: tabs first
         if self.panel is not None:
             self.panel.build(batch, group)
 
     def delete(self) -> None:
         self.bar.delete()
-        self.hint.delete()
         if self.panel is not None:
             self.panel.delete()
 
@@ -181,6 +171,9 @@ class BottomMenu:
     def on_key_press(self, symbol: int, modifiers: int) -> bool:
         if KEY_1 <= symbol < KEY_1 + len(self.tabs):
             self.toggle(symbol - KEY_1)
+            return True
+        if symbol == KEY_H and "Help" in [t.name for t in self.tabs]:
+            self.toggle(self.index("Help"))
             return True
         if symbol == KEY_ESCAPE and self.open is not None:
             self.close()
