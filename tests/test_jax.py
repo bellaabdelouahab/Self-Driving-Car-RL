@@ -20,6 +20,7 @@ from sdc.sim.env import (  # noqa: E402
     BatchedEnv,
     DisturbanceSettings,
     EnvSettings,
+    RandomiseSettings,
     onset_steps,
 )
 from sdc.sim.lidar import LidarSettings  # noqa: E402
@@ -49,6 +50,7 @@ def as_cars(ref: BatchedEnv) -> Cars:
         brake_kept=jnp.asarray(ref.brake_kept, jnp.float32),
         gain=jnp.asarray(ref.gain, jnp.float32),
         hidden=jnp.asarray(ref.hidden),
+        grip=jnp.asarray(ref.car_factors[:, 1], jnp.float32),
     )
 
 
@@ -72,15 +74,23 @@ def fix_disturbances(ref: BatchedEnv) -> None:
 
 
 @pytest.mark.parametrize(
-    "drift, disturbed", [(False, False), (True, False), (False, True), (True, True)]
+    "drift, disturbed, grip",
+    [
+        (False, False, False),
+        (True, False, False),
+        (False, True, False),
+        (True, True, False),
+        (True, False, True),
+    ],
 )
-def test_steps_like_the_numpy_env(drift: bool, disturbed: bool) -> None:
+def test_steps_like_the_numpy_env(drift: bool, disturbed: bool, grip: bool) -> None:
     s = EnvSettings(
         cars=8,
         drift=drift,
         lidar=LidarSettings(noise=0.0),
         surface=SurfaceSettings(patches_per_10m=0.5 if drift else 0.0),
         disturbances=DISTURBED if disturbed else DisturbanceSettings(),
+        randomise=RandomiseSettings(grip=(0.5, 1.3)) if grip else RandomiseSettings(),
     )
     track = TrackPool(2, seed=3).tracks[1]
     car = Car.builtin("drifter" if drift else "red")
@@ -105,9 +115,10 @@ def test_steps_like_the_numpy_env(drift: bool, disturbed: bool) -> None:
             got = np.asarray(getattr(cars, name))[live]
             assert got == pytest.approx(getattr(ref.state, name)[live], abs=2e-3), name
         obs = np.array(out.obs)
-        # on a segment boundary float32 can pick the neighbour, whose heading differs a little
+        # on a segment boundary float32 can pick the neighbour, whose heading and offset from
+        # the centre line differ a little
         boundary = np.asarray(cars.segment) != ref.segment
-        obs[boundary, -2] = r.obs[boundary, -2]
+        obs[boundary, -2:] = r.obs[boundary, -2:]
         assert obs[live] == pytest.approx(r.obs[live], abs=2e-3)
         assert np.asarray(out.terms) == pytest.approx(r.terms, abs=2e-3)
     assert ended > 0  # the comparison covered crashes too
