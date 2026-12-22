@@ -47,6 +47,9 @@ def _work(
         from sdc.training.trainer import Trainer, TrainSettings
 
         base = TrainSettings.from_dict(settings) if settings else TrainSettings()
+        env = overrides.pop("env", None)  # changes to the env settings, e.g. the rewards
+        if env:
+            base = base.replace(env=base.env.replace(**env))
         trainer = Trainer(Path(folder), base.replace(**overrides) if overrides else base)
         trainer.run(stop=stopping.is_set, report=report, pace=pace)
     except Exception as e:
