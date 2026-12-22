@@ -25,7 +25,7 @@ def test_the_app_remembers_as_the_gpu_does():
     first = np.zeros((4, 6), bool)
     first[:, 0] = True
     first[2, 3] = True  # car 2 starts over midway
-    hs, cs = mem.unroll(p, jnp.asarray(x), jnp.asarray(first))
+    hs, _ = mem.unroll(p, jnp.asarray(x), jnp.asarray(first))
     q = mem.numpy_params(p)
     h = c = np.zeros((4, 8))
     for t in range(6):
