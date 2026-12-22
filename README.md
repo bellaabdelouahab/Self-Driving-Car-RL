@@ -118,6 +118,16 @@ xychart-beta
 
 Following the centre line with every corner at the limit of grip gives about 8.2 laps; the racer beats it by cutting corners on a racing line. The full story, including what didn't work, is in [docs/HANDOFF.md](docs/HANDOFF.md).
 
+**Two built-in drivers.** The racer is the fastest, but it only knows the car it trained on. The all-rounder trained with random tyre grip and faults that strike mid-drive (a steering pull, failing brakes, touchy pedals), so it copes when you change the car in the Car panel:
+
+| Laps per minute (crashes per car per minute) | Racer | All-rounder |
+|---|---|---|
+| The car it knows | **4.15** (0) | 3.87 (0) |
+| Steering pulls right | 3.61 (3.4) | **3.88** (0.1) |
+| Tyre grip 70% | 2.30 (18) | **3.34** (2.3) |
+
+Watch them side by side: `uv run sdc view racer`, then `uv run sdc view all-rounder`.
+
 ## Commands
 
 | Command | What it does |
