@@ -35,7 +35,7 @@ from sdc.app.widgets import (
 from sdc.paths import runs_dir
 from sdc.settings import SettingsError
 from sdc.simulator import rewards
-from sdc.simulator.env import Tuning
+from sdc.simulator.car_condition import Tuning
 from sdc.simulator.rewards import RewardWeights
 from sdc.training.library import RunInfo, list_runs
 

@@ -11,7 +11,7 @@ import numpy as np
 import optax
 
 from sdc.drivers.memory import FEEL_SCALE, GUESSES, MemorySettings
-from sdc.simulator.env import BRAKE_FAILURE, PULL, SENSITIVITY
+from sdc.simulator.car_condition import BRAKE_FAILURE, PULL, SENSITIVITY
 
 Weights = dict[str, jax.Array]
 

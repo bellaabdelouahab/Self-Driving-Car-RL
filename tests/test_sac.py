@@ -6,7 +6,8 @@ from sdc.drivers.load import load_player
 from sdc.drivers.sac import SAC, SACSettings, from_env, to_env
 from sdc.settings import SettingsError
 from sdc.simulator import rewards
-from sdc.simulator.env import DISCRETE_ACTIONS, EnvSettings
+from sdc.simulator.env import DISCRETE_ACTIONS
+from sdc.simulator.settings import EnvSettings
 from sdc.training.trainer import Trainer, TrainSettings
 
 K = len(rewards.TERMS)  # reward weights sit at the end of the context

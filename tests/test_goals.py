@@ -6,10 +6,11 @@ from sdc.drivers.sac import SACSettings
 from sdc.settings import SettingsError
 from sdc.simulator import rewards
 from sdc.simulator.car import Car
-from sdc.simulator.env import BatchedEnv, EnvSettings
+from sdc.simulator.env import BatchedEnv
 from sdc.simulator.lidar import LidarSettings
 from sdc.simulator.random_tracks import TrackPool
 from sdc.simulator.rewards import RewardWeights
+from sdc.simulator.settings import EnvSettings
 from sdc.training.goals import Curriculum, GeneralistSettings, sample_weights
 from sdc.training.trainer import Trainer, TrainSettings
 

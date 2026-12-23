@@ -225,8 +225,9 @@ def bench(cars: int, seconds: float, train: bool = False) -> None:
     import numpy as np
 
     from sdc.simulator.car import Car
-    from sdc.simulator.env import BatchedEnv, EnvSettings
+    from sdc.simulator.env import BatchedEnv
     from sdc.simulator.random_tracks import TrackPool
+    from sdc.simulator.settings import EnvSettings
 
     env = BatchedEnv(Car.builtin(), TrackPool(4, seed=0), EnvSettings(cars=cars), seed=0)
     env.reset()

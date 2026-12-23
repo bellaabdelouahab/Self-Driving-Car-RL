@@ -3,7 +3,8 @@ import pytest
 
 from sdc.app.keyboard import Keys, keyboard_controls
 from sdc.simulator.car import Car
-from sdc.simulator.env import BatchedEnv, EnvSettings
+from sdc.simulator.env import BatchedEnv
+from sdc.simulator.settings import EnvSettings
 from sdc.simulator.track import Track, TrackSpec
 
 

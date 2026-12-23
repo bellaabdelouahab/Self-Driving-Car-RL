@@ -10,8 +10,9 @@ from typing import Any, Literal
 import gymnasium as gym
 import numpy as np
 
-from sdc.simulator.env import DISCRETE_ACTIONS, OBS_LIMIT, BatchedEnv, End
+from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv, End
 from sdc.simulator.geometry import Array
+from sdc.simulator.senses import OBS_LIMIT
 
 
 def observation_space(env: BatchedEnv) -> gym.spaces.Box:

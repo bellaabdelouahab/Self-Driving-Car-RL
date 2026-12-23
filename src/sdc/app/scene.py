@@ -40,10 +40,10 @@ class Scene:
             st.y.copy(),
             st.yaw.copy(),
             st.vx.copy(),
-            env.scan.copy(),
+            env.senses.scan.copy(),
             laps,
-            env.lidar.angles,
-            env.lidar.mount,
+            env.senses.lidar.angles,
+            env.senses.lidar.mount,
         )
 
     def update(self, frame: dict[str, Any]) -> None:

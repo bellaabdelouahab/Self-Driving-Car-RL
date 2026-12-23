@@ -1,4 +1,5 @@
-"""`simulator/track.py` and `simulator/distance_field.py`: every track stacked on the device, and lookups on them."""
+"""Every track stacked on the device, with the lookups of `simulator/track.py` and
+`simulator/distance_field.py`."""
 
 from __future__ import annotations
 
@@ -10,8 +11,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from sdc.settings import SettingsError
-from sdc.simulator.env import EnvSettings
 from sdc.simulator.obstacles import lay_obstacles
+from sdc.simulator.settings import EnvSettings
 from sdc.simulator.slippery_patches import patches
 from sdc.simulator.track import Track
 

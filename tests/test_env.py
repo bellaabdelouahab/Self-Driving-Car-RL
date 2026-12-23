@@ -7,12 +7,13 @@ from gymnasium.utils.env_checker import check_env
 from sdc.settings import SettingsError
 from sdc.simulator import rewards
 from sdc.simulator.car import Car
-from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv, End, EnvSettings
+from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv, End
 from sdc.simulator.gym_env import GymEnv
 from sdc.simulator.lidar import Lidar, LidarSettings, beam_angles
 from sdc.simulator.physics import CarState, rear_slip_angle
 from sdc.simulator.random_tracks import TrackPool
 from sdc.simulator.rewards import DriftSettings, RewardWeights
+from sdc.simulator.settings import EnvSettings
 from sdc.simulator.track import Track, TrackSpec
 
 

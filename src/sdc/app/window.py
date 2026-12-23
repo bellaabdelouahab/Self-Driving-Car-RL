@@ -50,10 +50,12 @@ from sdc.paths import ensure_dir, runs_dir, tracks_dir
 from sdc.settings import SettingsError
 from sdc.simulator import rewards
 from sdc.simulator.car import Car
-from sdc.simulator.env import BatchedEnv, End, EnvSettings, Tuning
+from sdc.simulator.car_condition import Tuning
+from sdc.simulator.env import BatchedEnv, End
 from sdc.simulator.obstacles import ObstacleSettings
 from sdc.simulator.random_tracks import TrackPool
 from sdc.simulator.rewards import RewardWeights
+from sdc.simulator.settings import EnvSettings
 from sdc.simulator.track import Track, TrackSpec
 from sdc.training.demos import DemoRecorder
 from sdc.training.library import RunInfo, list_runs
@@ -727,7 +729,9 @@ class Viewer(pyglet.window.Window):
 
     def step(self) -> None:
         env = self.env
-        if env.tuning != self.tuning:  # a new env: a driver loaded, or the number of cars changed
+        if (
+            env.condition.tuning != self.tuning
+        ):  # a new env: a driver loaded, or the number of cars changed
             env.tune(self.tuning)
         if self.agent is None:
             actions = np.zeros((env.n, 3))

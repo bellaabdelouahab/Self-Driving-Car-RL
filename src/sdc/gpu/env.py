@@ -15,23 +15,22 @@ import numpy as np
 from sdc.settings import SettingsError
 from sdc.simulator import rewards
 from sdc.simulator.car import Car
-from sdc.simulator.collision import outline_samples
-from sdc.simulator.env import (
+from sdc.simulator.car_condition import (
     BRAKE_FAILURE,
     HIDDEN,
     NEVER,
-    OBS_LIMIT,
     PULL,
     SENSITIVITY,
-    BatchedEnv,
-    End,
-    EnvSettings,
     motion_inputs,
     onset_steps,
 )
+from sdc.simulator.collision import outline_samples
+from sdc.simulator.env import BatchedEnv, End
 from sdc.simulator.lidar import beam_angles
 from sdc.simulator.obstacles import ObstacleSettings
 from sdc.simulator.physics import GRAVITY, STOP_SPEED, drift_params, grip_params
+from sdc.simulator.senses import OBS_LIMIT
+from sdc.simulator.settings import EnvSettings
 from sdc.simulator.track import Track
 
 from . import collision, lidar
@@ -87,12 +86,12 @@ class JaxEnv:
         self.weights = s.rewards.vector()
         self.grip = tuple(float(v) for v in grip_params(p))
         self.drift = tuple(float(v) for v in drift_params(p, s.blend_speed))
-        self.max_yaw_rate = ref.max_yaw_rate
+        self.max_yaw_rate = ref.senses.max_yaw_rate
         self.samples = jnp.asarray(outline_samples(car.footprint, s.collision_spacing))
         self.radius = float(np.max(np.linalg.norm(np.asarray(self.samples), axis=1)))
-        self.mount = ref.lidar.mount
+        self.mount = ref.senses.lidar.mount
         self.angles = jnp.asarray(beam_angles(s.lidar.beams, s.lidar.fov_deg))
-        self.scan_every = ref.scan_every
+        self.scan_every = ref.senses.scan_every
         self.dt, self.agent_dt = ref.dt, ref.agent_dt
 
     # --- the simulator pieces, on this env's tracks and car ---
