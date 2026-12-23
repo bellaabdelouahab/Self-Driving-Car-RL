@@ -1,8 +1,8 @@
 """Training on a GPU, thousands of cars at once. The run folder it leaves is like any other.
 
 The driving and learning happen in one compiled call (loop.py), repeated here until the run is
-done. In between, this logs how it goes, gives the driver its exam on the ordinary simulator,
-and saves. It trains SAC, with or without a memory.
+done. In between, this logs how it goes and saves. The driver takes its exams on the ordinary
+simulator, on the CPU, while the GPU goes on training. It trains SAC, with or without a memory.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,7 @@ from sdc.gpu.sac import keras_weights
 from sdc.gpu.saving import networks_of, read_state, write_state
 from sdc.settings import SettingsError
 from sdc.simulator.car import Car
-from sdc.training.evaluate import evaluate
+from sdc.training.evaluate import EvalResult, evaluate
 from sdc.training.goals import Curriculum
 from sdc.training.library import EvalRecorder
 from sdc.training.run_folder import (
@@ -81,6 +82,8 @@ class GpuTrainer:
         self.safest = (-np.inf, 0.0)
         self.next_eval, self.next_checkpoint = s.eval_every, s.checkpoint_every
         self.next_log = s.log_every
+        self.examiner = ThreadPoolExecutor(max_workers=1)
+        self.exam: Future[EvalResult] | None = None  # the one being taken
         checkpoint = last_checkpoint(folder)
         if checkpoint is not None:
             self._resume(checkpoint)
@@ -117,14 +120,17 @@ class GpuTrainer:
                 self._log(drives, learned)
                 drives[:] = 0
                 self.next_log = next_after(self.transitions, self.next_log, s.log_every)
+            if self.exam is not None and self.exam.done():
+                self._finish_exam()
             if self.transitions >= self.next_eval:
-                self._evaluate()
+                self._start_exam()
                 self.next_eval = next_after(self.transitions, self.next_eval, s.eval_every)
             if self.transitions >= self.next_checkpoint:
                 self.checkpoint()
                 self.next_checkpoint = next_after(
                     self.transitions, self.next_checkpoint, s.checkpoint_every
                 )
+        self._finish_exam()
         self.checkpoint()
 
     def _log(self, drives: np.ndarray, learned: np.ndarray) -> None:
@@ -147,30 +153,46 @@ class GpuTrainer:
         add_row(self.folder / "train.csv", row)
         log.info(" ".join(f"{k}={v}" for k, v in row.items()))
 
-    def _evaluate(self) -> None:
-        s = self.settings
-        self.player.actor.set_weights(keras_weights(self.carry["sac"].actor))
-        driver: Any = self.player
+    def _start_exam(self) -> None:
+        """Send the driver, as it is now, to its exam."""
+        self._finish_exam()  # one at a time
+        actor = keras_weights(self.carry["sac"].actor)
+        memory = None
         if self.loop.memory is not None:
-            driver = Remembering(driver, self.loop.memory.for_the_app(self.carry["memory"]))
+            memory = self.loop.memory.for_the_app(self.carry["memory"])
+        self.exam = self.examiner.submit(self._take_exam, self.transitions, actor, memory)
+
+    def _take_exam(
+        self, transitions: int, actor: list[np.ndarray], memory: dict[str, np.ndarray] | None
+    ) -> EvalResult:
+        s = self.settings
+        self.player.actor.set_weights(actor)
+        driver: Any = self.player if memory is None else Remembering(self.player, memory)
         recorder = EvalRecorder() if s.keep_episodes else None
         result = evaluate(
             driver, self.car, self.eval_tracks, s.exam_env, s.eval_cars, s.seed, recorder=recorder
         )
         assert result is not None  # nothing stops it
         if recorder is not None:
-            recorder.save(self.folder / "episodes" / f"{self.transitions}.npz")
-        add_row(self.folder / "eval.csv", {"transitions": self.transitions, **result.as_row()})
-        log.info("eval at %d: %s", self.transitions, result.as_row())
+            recorder.save(self.folder / "episodes" / f"{transitions}.npz")
+        add_row(self.folder / "eval.csv", {"transitions": transitions, **result.as_row()})
+        log.info("eval at %d: %s", transitions, result.as_row())
         score = result.score(s.best_by)
         if score > self.best:
             self.best = score
-            self._save_driver("best.keras")
-        # the fewest crashes, more laps if equal: the one to pick when crashing matters most
-        safety = (-result.crash_rate, result.laps)
+            self._save_driver("best.keras", memory)
+        # the fewest crashes, a better score if equal: the one to pick when crashing matters most
+        safety = (-result.crash_rate, score)
         if safety > self.safest:
             self.safest = safety
-            self._save_driver("safest.keras")
+            self._save_driver("safest.keras", memory)
+        return result
+
+    def _finish_exam(self) -> None:
+        """Wait for the exam being taken, if any. A good one can move the curriculum on."""
+        if self.exam is None:
+            return
+        result, self.exam = self.exam.result(), None
         if self.curriculum is not None and self.curriculum.advance(result.laps):
             self.curriculum.stage = goals.jax_stage(self.curriculum.stage)
             self.carry["stage"] = jnp.asarray(self.curriculum.stage, jnp.int32)
@@ -178,11 +200,11 @@ class GpuTrainer:
 
     # --- saving ---
 
-    def _save_driver(self, name: str) -> None:
+    def _save_driver(self, name: str, memory: dict[str, np.ndarray] | None) -> None:
         path = self.folder / name
         self.player.save_policy(path)
-        if self.loop.memory is not None:
-            parts: dict[str, Any] = self.loop.memory.for_the_app(self.carry["memory"])
+        if memory is not None:
+            parts: dict[str, Any] = memory
             np.savez(memory_path(path), **parts)
 
     def checkpoint(self) -> None:
