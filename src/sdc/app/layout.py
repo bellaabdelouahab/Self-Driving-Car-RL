@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Any
 
+from sdc.app.scrolling import LANE, ScrollBox
 from sdc.app.widgets import (
     DIM,
     EDGE,
-    FACE,
     GAP,
     PAD,
     PANEL,
@@ -20,7 +19,6 @@ from sdc.app.widgets import (
     FlatButton,
     FoldButton,
     Label,
-    Rect,
     Widget,
     _fit,
 )
@@ -143,29 +141,10 @@ class Collapsible(Widget):
             self.body.place(x, y, w, h - hh - GAP * ui, ui)
 
 
-def _clip_group(view: Rect, ratio: Callable[[], float], parent: Any) -> Any:
-    """A group that draws only inside `view` (window pixels; `ratio` gives framebuffer pixels
-    per window pixel)."""
-    from pyglet import gl, graphics
-
-    class Clip(graphics.Group):
-        def set_state(self) -> None:
-            r = ratio()
-            gl.glEnable(gl.GL_SCISSOR_TEST)
-            gl.glScissor(
-                int(view.x * r), int(view.y * r), int(max(view.w, 0) * r), int(max(view.h, 0) * r)
-            )
-
-        def unset_state(self) -> None:
-            gl.glDisable(gl.GL_SCISSOR_TEST)
-
-    return Clip(0, parent)
-
-
 class Panel(Widget):
     """A titled, rounded box around one child, with a close button when given `on_close`.
 
-    A body taller than the panel scrolls (`scroll_by`), clipped to the panel."""
+    A body taller than the panel scrolls."""
 
     def __init__(
         self,
@@ -179,17 +158,18 @@ class Panel(Widget):
         self.subtitle = Label(subtitle, DIM) if subtitle else None
         self.body = body
         self.close = FlatButton("", on_close, icon="close") if on_close is not None else None
-        self.view = Rect()  # where the body shows
-        self.scroll = 0.0  # pixels the body is moved up by
-        self.overflow = 0.0  # how far it can be
+        self.box = ScrollBox(body)
         self.pixel_ratio = 1.0
+        for part in self.walk():
+            if isinstance(part, ScrollBox):
+                part.ratio = lambda: self.pixel_ratio
 
     def _heads(self) -> tuple[Label, ...]:
         return (self.title,) + ((self.subtitle,) if self.subtitle is not None else ())
 
     def children(self) -> Sequence[Widget]:
         heads: tuple[Widget, ...] = self._heads()
-        return heads + (self.body,) + ((self.close,) if self.close is not None else ())
+        return heads + (self.box,) + ((self.close,) if self.close is not None else ())
 
     def _head_height(self, ui: float) -> float:
         return sum(h.measure(ui)[1] for h in self._heads())
@@ -214,53 +194,34 @@ class Panel(Widget):
             self.close.place(
                 x + w - pad - size + PAD * ui / 2, ty + (th - size) / 2, size, size, ui
             )
-        view = Rect(x + pad, y + pad, w - 2 * pad, top - 2 * GAP * ui - (y + pad))
-        self.view.x, self.view.y, self.view.w, self.view.h = view.x, view.y, view.w, view.h
-        need = max(self.body.measure(ui)[1], view.h)
-        self.overflow = need - view.h
-        self.scroll = min(max(self.scroll, 0.0), self.overflow)
-        self.body.place(view.x, view.y + view.h - need + self.scroll, view.w, need, ui)
+        # the scroll bar goes in the padding
+        height = top - 2 * GAP * ui - (y + pad)
+        self.box.place(x + pad, y + pad, w - 2 * pad + LANE * ui, height, ui)
         self.refresh()
 
-    def scroll_by(self, pixels: float) -> None:
-        self.scroll += pixels
-        r = self.rect
-        self.place(r.x, r.y, r.w, r.h, self.ui)
-
     def hit(self, x: float, y: float) -> Widget | None:
-        if self.body.rect.contains(x, y) and not self.view.contains(x, y):
-            return self  # scrolled out of sight: only the panel is there
         # the panel swallows clicks on its background, so they don't reach the world behind
         found = super().hit(x, y)
         return found if found is not None else (self if self.rect.contains(x, y) else None)
 
-    def build(self, batch: Any, group: Any) -> None:
-        self.delete()
-        self.batch, self.group = batch, group
-        self.make()
-        clip = _clip_group(self.view, lambda: self.pixel_ratio, group)
-        for child in self.children():
-            child.build(batch, clip if child is self.body else group)
-        self.refresh()
+    def scroll_at(self, x: float, y: float, pixels: float) -> None:
+        """Scroll what is under the mouse, or what's around it once that is at its end."""
+        boxes = [w for w in self.walk() if isinstance(w, ScrollBox) and w.rect.contains(x, y)]
+        for box in reversed(boxes or [self.box]):
+            if box.scroll_by(pixels):
+                return
 
     def make(self) -> None:
         radius = RADIUS * 1.6 * self.ui
         # backgrounds go below every widget (orders are shared across the whole UI batch)
         self._rect(EDGE, order=-2, radius=radius + self.ui)
         self._rect(PANEL, order=-1, radius=radius)
-        self._rect(FACE, order=1, radius=1.5 * self.ui)  # scroll thumb
 
     def refresh(self) -> None:
         if self.built:
-            edge, face, thumb = self.shapes
+            edge, face = self.shapes
             _fit(edge, self.rect)
             _fit(face, self.rect, inset=max(self.ui, 1))
-            v, need = self.view, self.view.h + self.overflow
-            thumb.visible = self.overflow > 0.5  # not for rounding errors
-            if need > 0:
-                h = v.h * v.h / need
-                y = v.y + (v.h - h) * (1 - self.scroll / max(self.overflow, 1e-9))
-                _fit(thumb, Rect(v.x + v.w + 0.6 * PAD * self.ui, y, 3 * self.ui, h))
 
 
 class Box(Widget):

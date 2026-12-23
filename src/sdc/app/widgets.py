@@ -161,9 +161,9 @@ class Widget:
         multiline: bool = False,
         size: float = FONT,
     ) -> Any:
-        from pyglet import text
+        from sdc.app.crisp_text import CrispLabel
 
-        label = text.Label(
+        label = CrispLabel(
             "",
             multiline=multiline,
             width=10_000 if multiline else None,

@@ -6,11 +6,12 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from sdc.app.driver_card import BUILTIN, DriverCard, title
+from sdc.app.driver_card import BUILTIN, HEIGHT, DriverCard, title
 from sdc.app.layout import Column, Row
 from sdc.app.menu import Tab
 from sdc.app.panels.common import more, note
-from sdc.app.widgets import DIM, Button, Label, Spacer
+from sdc.app.scrolling import ScrollBox
+from sdc.app.widgets import DIM, GAP, Button, Label, Spacer
 from sdc.paths import runs_dir
 from sdc.training.library import RunInfo, list_runs
 
@@ -49,16 +50,20 @@ class DriverList(Column):
         name = self.w.loader.name or self.w.driver_name
         return next((r for r in self.runs if r.name == name), None)
 
-    def mark(self) -> None:
-        run = self.picked()
+    def mark(self) -> DriverCard | None:
+        """Colour the driver at the wheel. Returns its card if that's a new one."""
+        run, new = self.picked(), None
         for r, button in zip(self.runs, self.items, strict=True):
             if isinstance(button, DriverCard) and button.active != (r is run):
                 button.active = r is run
                 button.refresh()
+                new = button if button.active else new
+        return new
 
 
 def driver_tab(w: Window) -> Tab:
     drivers = DriverList(w)
+    shown = ScrollBox(drivers, tall=5.5 * (HEIGHT + GAP))
     about = note(46)
     replay_at = {"index": 0}
 
@@ -81,7 +86,8 @@ def driver_tab(w: Window) -> Tab:
     def update() -> None:
         if time.monotonic() - drivers.looked > 1 and drivers.look():
             w.menu_changed()
-        drivers.mark()
+        if (card := drivers.mark()) is not None:
+            shown.reveal(card)
         run = drivers.picked()
         if w.driver_status:
             about.text = w.driver_status
@@ -100,7 +106,7 @@ def driver_tab(w: Window) -> Tab:
         return title(w.driver_name) or "none yet"
 
     body = Column(
-        drivers,
+        shown,
         about,
         Spacer(),
         Button("Train a new one", w.train, icon="train"),

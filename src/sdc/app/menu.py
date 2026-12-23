@@ -263,7 +263,8 @@ class BottomMenu:
         panel = self.panel
         if panel is None or not panel.rect.contains(x, y):
             return False
-        panel.scroll_by(-scroll_y * 3 * ROW * self.ui)
+        panel.scroll_at(x, y, -scroll_y * 2 * ROW * self.ui)
+        self.on_mouse_motion(x, y)  # something else is under the mouse now
         return True  # a scroll over a panel never zooms the world behind it
 
     def on_mouse_press(self, x: float, y: float, button: int, modifiers: int) -> bool:

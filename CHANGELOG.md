@@ -4,6 +4,7 @@
 
 - The Track panel shows small pictures of your tracks: click one to drive it.
 - Drawing a track stays smooth however long it gets. A loop closes by itself when you come back to the start, and Close the loop finds a way back from much further off.
+- Track pictures and drivers are lists you scroll, with a bar you can drag. So are panels too tall for the window.
 - Pause, speed and view are always in the bar at the bottom, instead of inside different panels.
 - The Driver panel says what each driver is good at, with ratings for speed, sharp corners and slippery roads.
 - Move the pen back over the road you just drew to erase it, then carry on from there.

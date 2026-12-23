@@ -62,6 +62,8 @@ def picking(w: Window) -> tuple[Column, Callable[[], None]]:
         track = w.scene.track
         kind = "loop" if track.closed else "open track"
         shown.text = w.track_status or f"a {track.length:.0f} m {kind}"
+        if picker.fill():
+            w.menu_changed()
         own = w.training is None and w.playback is None
         picker.show(w.track_index if own else -1)
         look.set(THEMES.index(w.world.theme.name))
