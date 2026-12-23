@@ -156,9 +156,10 @@ class DrawTool:
         if s is None:
             return
         scale = self.window.camera.scale
-        state = (len(s.controls), s.closed, s.controls[-1] if s.controls else None, scale)
+        mouse = (float(self.mouse[0]), float(self.mouse[1])) if self.pen else None
+        state = (len(s.controls), s.closed, s.controls[-1:], scale, mouse)
         if state != self.drawn:
-            self._build_track(s.curve(), scale)
+            self._build_track(s.curve(mouse), scale)
             self.drawn = state
         self._build_pen(s, scale)
         self.batch.draw()

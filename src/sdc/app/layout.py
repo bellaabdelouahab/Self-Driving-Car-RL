@@ -208,8 +208,12 @@ class Panel(Widget):
         """Scroll what is under the mouse, or what's around it once that is at its end."""
         boxes = [w for w in self.walk() if isinstance(w, ScrollBox) and w.rect.contains(x, y)]
         for box in reversed(boxes or [self.box]):
-            if box.scroll_by(pixels):
+            if box.glide_by(pixels):
                 return
+
+    def glide(self, dt: float) -> bool:
+        boxes = [w for w in self.walk() if isinstance(w, ScrollBox)]
+        return any([box.glide(dt) for box in boxes])
 
     def make(self) -> None:
         radius = RADIUS * 1.6 * self.ui

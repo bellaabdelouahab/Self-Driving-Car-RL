@@ -231,3 +231,14 @@ def test_a_shaky_hand_does_not_erase():
         s.add(x + 0.5 * np.sin(k), 0.2 * np.cos(3 * k))
         assert len(s.controls) >= longest
         longest = len(s.controls)
+
+
+def test_on_screen_the_road_grows_smoothly_with_the_mouse():
+    s = Stroke(width=2.0)
+    ends = []
+    for x in np.linspace(0, 12, 121):
+        s.add(x, 0.0)
+        if (curve := s.curve((x, 0.0))) is not None:
+            ends.append(curve.points[-1][0])
+    steps = np.diff(ends[10:])
+    assert steps.min() >= -1e-9 and steps.max() < CONTROL / 2
