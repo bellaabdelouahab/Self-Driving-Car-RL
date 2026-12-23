@@ -104,17 +104,25 @@ anything.
 **What I learned:** a good result can have the wrong reason. Test the part, not only the whole.
 
 So I gave the memory its own lesson. The simulator knows the true grip, so during training the
-memory guesses it and is corrected. The driver sees only the guess. After three seconds of driving
-the guesses follow the real grip closely (R² 0.85, where 1 is perfect).
+memory guesses it and is corrected. The driver sees only the guess. That made **adaptive**, and this
+time I tested the part:
+
+| Real grip | What it feels | Crashes a minute | The same driver, memory frozen |
+|---|---|---|---|
+| 100% | 102% | 0 | 0 |
+| 70% | 76% | 0.09 | 9.5 |
+| 60% | 68% | 1.4 | 13.9 |
+
+Nobody tells it the grip. It feels the tyres let go, and slows down.
 
 ## 8. Where it is now
 
-- Three drivers to watch, each with its own character: racer, all-rounder, steady.
+- Four drivers to watch, each with its own character: racer, all-rounder, adaptive, steady.
 - One command to install, one to run, and a window where you pick a driver, a car and a track, then watch, drive or train.
 - Code in five folders, explained in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 
 **Not solved yet**
 
-- **Fast and safe at once.** The racer is fast, steady is safe. The memory driver should be both, but its training still goes up and then falls.
+- **Never crashing.** Adaptive had no crash in 256 minutes at full grip and 12 at 70%, but below 60% it still feels too much grip and goes too fast.
 - **Obstacles.** A driver that never saw one crashes nearly every time. Training with them helped, but it still crashes in about half its drives.
 - **A real car.** The simulator was built with one in mind. That is the last chapter.

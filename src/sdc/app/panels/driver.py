@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 ABOUT = {
     "racer": "the fastest, but only on good tyres",
     "all-rounder": "drives a changed car well: try the Car panel",
+    "adaptive": "feels its grip: lower it in the Car panel",
     "steady": "slower, and hardly ever crashes",
 }
 
