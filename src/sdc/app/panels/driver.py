@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from sdc.app.driver_card import BUILTIN, DriverCard, title
 from sdc.app.layout import Column, Row
 from sdc.app.menu import Tab
 from sdc.app.panels.common import more, note
@@ -17,28 +17,11 @@ from sdc.training.library import RunInfo, list_runs
 if TYPE_CHECKING:
     from sdc.app.window import Window
 
-ABOUT = {
-    "racer": "the fastest, but only on good tyres",
-    "quick": "fast on any track: draw it a sharp corner",
-    "drifter": "slides through corners: draw it a square",
-    "all-rounder": "drives a changed car well: try the Car panel",
-    "adaptive": "feels its grip: lower it in the Car panel",
-    "steady": "slower, and hardly ever crashes",
-}
-
-
-def laps_per_minute(run: RunInfo) -> str:
-    """Its best exam, the same way for every driver however long its exams were."""
-    if not run.best:
-        return "not tested"
-    settings = json.loads((run.folder / "settings.json").read_text())
-    env = settings.get("env", {})
-    seconds = settings.get("eval_seconds") or env.get("episode_seconds") or 60.0
-    return f"{run.best['laps'] * 60 / seconds:.1f} laps/min"
+ORDER = ["quick", *(name for name in BUILTIN if name != "quick")]  # the best one first
 
 
 class DriverList(Column):
-    """A button per driver, the one at the wheel in colour."""
+    """A card per driver: the built-in ones first, then yours."""
 
     def __init__(self, w: Window) -> None:
         super().__init__()
@@ -51,11 +34,12 @@ class DriverList(Column):
         """Look for new drivers, say from training. True if the list changed."""
         self.looked = time.monotonic()
         found = [r for r in list_runs(runs_dir()) if r.has_driver]
+        found.sort(key=lambda r: ORDER.index(r.name) if r.name in ORDER else len(ORDER))
         if [r.name for r in found] == [r.name for r in self.runs]:
             return False
         self.delete()
         self.runs = found
-        self.items = [Button(r.name, self._picker(r), laps_per_minute(r)) for r in found]
+        self.items = [DriverCard(r, self._picker(r)) for r in found]
         return True
 
     def _picker(self, run: RunInfo) -> Callable[[], None]:
@@ -68,7 +52,7 @@ class DriverList(Column):
     def mark(self) -> None:
         run = self.picked()
         for r, button in zip(self.runs, self.items, strict=True):
-            if isinstance(button, Button) and button.active != (r is run):
+            if isinstance(button, DriverCard) and button.active != (r is run):
                 button.active = r is run
                 button.refresh()
 
@@ -108,12 +92,12 @@ def driver_tab(w: Window) -> Tab:
         elif run is None:
             about.text = "click one to put it at the wheel"
         else:
-            about.text = ABOUT.get(run.name, "one of yours")
+            about.text = f"{title(run.name)} is at the wheel"
 
     def picked() -> str:
         if w.loader.name:
             return "loading..."
-        return w.driver_name or "none yet"
+        return title(w.driver_name) or "none yet"
 
     body = Column(
         drivers,
@@ -132,5 +116,5 @@ def driver_tab(w: Window) -> Tab:
             ),
         ),
     )
-    return Tab("Driver", body, update, "Who drives", "scores are from tracks it never saw",
+    return Tab("Driver", body, update, "Who drives", "more dots is better",
                icon="driver", picked=picked)  # fmt: skip

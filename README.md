@@ -31,7 +31,7 @@ Then open the full app with `uv run sdc view`, or drive yourself with `uv run sd
 
 ## What you can do
 
-Read the bar at the bottom from left to right: pick a **driver**, a **car** and a **track**, then **watch**, **drive** or **train**.
+Read the bar at the bottom from left to right: pick a **driver**, a **car** and a **track**, then **watch**, **drive** or **train**. Pause, speed and view are always at the right end.
 
 <table>
 <tr>
@@ -127,7 +127,7 @@ Following the centre line with every corner at the limit of grip gives about 8.2
 - **drifter** slides through corners and drives straight in between.
 - **all-rounder** trained with random grip and faults that strike mid-drive, so it copes with a changed car.
 - **adaptive** has a memory. It feels how the car responds, works out its own tyre grip and slows down when it drops.
-- **steady** is slow (about 2.8 laps a minute) and hardly ever crashes: twice in 768 car-minutes at 100%, 70% and 60% grip.
+- **steady** is slow (about 2.8 laps a minute) and hardly ever crashes on smooth tracks: twice in 768 car-minutes at 100%, 70% and 60% grip. Sharp corners are too much for it.
 
 | Laps per minute (crashes per car per minute) | racer | all-rounder | adaptive |
 |---|---|---|---|

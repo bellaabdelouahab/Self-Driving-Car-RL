@@ -28,7 +28,7 @@ from sdc.app.keyboard import Keys, Steering
 from sdc.app.live_training import STOP_WAIT, LocalTraining
 from sdc.app.loading import DriverLoader
 from sdc.app.menu import BottomMenu
-from sdc.app.panels import GOALS, all_tabs
+from sdc.app.panels import GOALS, all_tabs, controls
 from sdc.app.playback import Playback
 from sdc.app.scene import Scene
 from sdc.app.themes import DEFAULT, get_theme
@@ -108,7 +108,7 @@ class Window(pyglet.window.Window):
         self._start_here()
 
         self.draw_tool = DrawTool(self)
-        self.menu = BottomMenu(all_tabs(self))
+        self.menu = BottomMenu(all_tabs(self), controls(self))
         self.menu.pinned = lambda: self.draw_tool.active  # the track tools stay while drawing
         self.hud = HudCard()
         self.train_card = StatsCard("Training", 5)

@@ -7,9 +7,9 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from sdc.app.layout import Column, Row
+from sdc.app.layout import Column
 from sdc.app.menu import Tab
-from sdc.app.panels.common import SPEEDS, more, note, speed_choice, sync
+from sdc.app.panels.common import more, note
 from sdc.app.widgets import (
     DIM,
     FAINT,
@@ -21,7 +21,6 @@ from sdc.app.widgets import (
     Label,
     Slider,
     Spacer,
-    Toggle,
 )
 from sdc.settings import SettingsError
 from sdc.simulator.rewards import RewardWeights
@@ -63,8 +62,6 @@ def train_tab(w: Window) -> Tab:
     names = list(GOALS)
     about, progress = note(46), note(46, lines=2)
     start = BigButton("Start training", w.toggle_training)
-    speed_line, speed = speed_choice(w)
-    paused = Toggle("Paused", w.paused, w.set_paused)
     hint = "how much each one counts while it learns"
     problem = Label(hint, FAINT, size=SMALL)
 
@@ -96,8 +93,6 @@ def train_tab(w: Window) -> Tab:
 
     def update() -> None:
         goal.set(goal_index())
-        speed.set(SPEEDS.index(w.speed))
-        sync(paused, w.paused)
         about.text = "your own mix, see More options"
         if goal.index >= 0:
             about.text = GOALS[names[goal.index]][1]
@@ -127,7 +122,6 @@ def train_tab(w: Window) -> Tab:
             Column(
                 Label("Tracks to practise on", DIM),
                 Choice(TRACK_CHOICES, w.train_tracks_mode, w.set_train_tracks),
-                Row(paused, speed_line),
                 Heading("Fine-tune the goal"),
                 *sliders.values(),
                 problem,
