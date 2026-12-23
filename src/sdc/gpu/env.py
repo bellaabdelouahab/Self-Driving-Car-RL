@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import math
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -272,22 +272,24 @@ class GpuEnv:
         # what reaches the wheels; the policy (and the jerk term) see what it chose
         w = self._disturb(c, u) if s.disturbances.active else u
 
-        def substep(_: int, carry: tuple[Cars, jax.Array]) -> tuple[Cars, jax.Array]:
-            c, crash = carry
+        def substep(_: int, carry: tuple[Cars, jax.Array, jax.Array]) -> Any:
+            c, crash, _gap = carry
             if s.drift:
                 c = step_drift(c, w, self.drift, mu, self.dt)
             else:
                 c = step_grip(c, w, self.grip, self.dt)
-            hit = self.clearance(c) <= 0
+            gap = self.clearance(c)
+            hit = gap <= 0
             c = c._replace(
                 vx=jnp.where(hit, 0.0, c.vx),
                 vy=jnp.where(hit, 0.0, c.vy),
                 yaw_rate=jnp.where(hit, 0.0, c.yaw_rate),
             )
-            return c, crash | hit
+            return c, crash | hit, gap
 
         before = c
-        c, crash = jax.lax.fori_loop(0, s.substeps, substep, (c, jnp.zeros(self.n, bool)))
+        start = (c, jnp.zeros(self.n, bool), jnp.zeros(self.n))
+        c, crash, gap = jax.lax.fori_loop(0, s.substeps, substep, start)
         c = c._replace(controls=u)
         # comfort, as rewards.jerk_term and g_force_term: the IMU's body acceleration
         jerk = jnp.abs(u[:, 0] - before.controls[:, 0]) + jnp.abs(u[:, 1] - before.controls[:, 1])
@@ -322,10 +324,14 @@ class GpuEnv:
         lo, hi = math.radians(d.slip_min_deg), math.radians(d.slip_max_deg)
         controlled = jnp.clip((jnp.abs(rear_slip) - lo) / (hi - lo), 0.0, 1.0)
         drift = d.cap * controlled * jnp.maximum(c.vx, 0.0) * self.agent_dt
+        if d.corners_only:
+            drift = drift * (2 * tr.bend[c.track, seg] - 1)
         drift = jnp.where((progress > 0) & (c.vx > s.blend_speed) & s.drift, drift, 0.0)
+        close = jnp.clip(1 - gap / s.room, 0.0, 1.0)
+        wall = close**2 * jnp.maximum(c.vx, 0.0) * self.agent_dt
+        failed = crash | spin | stall
         terms = jnp.stack(
-            [progress, c.vx / p.max_speed, jnp.ones(self.n), crash | spin | stall, drift, jerk, g],
-            axis=1,
+            [progress, c.vx / p.max_speed, jnp.ones(self.n), failed, drift, jerk, g, wall], axis=1
         )
         k1, k2, k3, k4 = jax.random.split(key, 4)
         done = terminated | truncated

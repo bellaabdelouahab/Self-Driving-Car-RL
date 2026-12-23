@@ -115,9 +115,33 @@ time I tested the part:
 
 Nobody tells it the grip. It feels the tyres let go, and slows down.
 
-## 8. Where it is now
+## 8. Sharp corners
 
-- Four drivers to watch, each with its own character: racer, all-rounder, adaptive, steady.
+Then I drew a square, and every driver hit the wall. They had practised on smooth random tracks and
+had never seen a tight corner. So most of the practice tracks got sharp corners, and hitting a wall was
+no longer the only thing that cost points: driving right beside one did too.
+
+The first try learned to crash on purpose. I had made time so expensive that ending the drive early
+was the cheapest way out. The version saved before that happened never crashed, but it was slow:
+driving faster earned it nothing.
+
+With the points fixed, **quick** came out: 4.35 m/s on sharp tracks, close to the 4.4 I work out as
+the limit, and no crashes in about three hours of driving. Its memory passes the same test as
+adaptive's:
+
+| Real grip | What it feels | Crashes a minute | The same driver, memory frozen |
+|---|---|---|---|
+| 100% | 100% | 0 | 0 |
+| 70% | 73% | 0.2 | 1.8 |
+| 50% | 63% | 0.9 | 9.7 |
+
+The same recipe, with points for sliding in corners, made the **drifter**.
+
+**What I learned:** before training, check that driving well pays more than giving up.
+
+## 9. Where it is now
+
+- Six drivers to watch, each with its own character: racer, quick, drifter, all-rounder, adaptive, steady.
 - One command to install, one to run, and a window where you pick a driver, a car and a track, then watch, drive or train.
 - Code in five folders, explained in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 

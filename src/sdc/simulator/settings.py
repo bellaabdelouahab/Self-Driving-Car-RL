@@ -128,6 +128,7 @@ class EnvSettings(Settings):
     random_start: bool = True
     both_directions: bool = True
     collision_spacing: float = 0.02
+    room: float = 0.4  # metres a comfortable driver keeps to a wall, for the "wall" reward
     lidar: LidarSettings = field(default_factory=LidarSettings)
     rewards: RewardWeights = field(default_factory=RewardWeights)
     drift_reward: DriftSettings = field(default_factory=DriftSettings)
@@ -143,6 +144,8 @@ class EnvSettings(Settings):
             raise SettingsError("physics_hz must be a multiple of agent_hz")
         if self.episode_seconds <= 0 or self.stall_seconds <= 0:
             raise SettingsError("episode_seconds and stall_seconds must be positive")
+        if self.room <= 0:
+            raise SettingsError("room must be positive")
         if self.action_delay < 0 or self.observation_delay < 0 or self.motion_noise < 0:
             raise SettingsError("delays and motion_noise can't be negative")
         if self.history < 0 or self.history_seconds <= 0:

@@ -65,7 +65,7 @@ def install(repo: str, commit: str, no_deps: bool) -> None:
     if no_deps:
         # an image that already has jax, tensorflow, numba (Kaggle's) only lacks these two:
         # seconds instead of minutes, and its own GPU builds stay as they are
-        command = ["install", "-q", "--no-deps", "pyglet", package]
+        command = ["install", "-q", "--no-deps", "--force-reinstall", "pyglet", package]
     else:
         command = ["install", "-q", package]
     subprocess.run([sys.executable, "-m", "pip", *command], check=True)

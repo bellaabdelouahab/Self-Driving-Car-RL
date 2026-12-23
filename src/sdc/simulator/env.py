@@ -118,6 +118,7 @@ class BatchedEnv:
         self.travelled = np.zeros(n)
         self.best = np.zeros(n)
         self.stall_time = np.zeros(n)
+        self.gap = np.zeros(n)  # metres from the car to the nearest wall or obstacle
         # obstacles: x, y, radius
         self.discs: Array = np.zeros((0, 3))
         self.disc_velocity: Array = np.zeros((0, 2))
@@ -313,7 +314,8 @@ class BatchedEnv:
         crashed = np.zeros(self.n, dtype=bool)
         for _ in range(s.substeps):
             self._move(controls, drift_physics)
-            hit = clearance(self.track, self.outline, self.state, self.discs) <= 0
+            self.gap = clearance(self.track, self.outline, self.state, self.discs)
+            hit = self.gap <= 0
             if hit.any():  # a crashed car stops where it hit
                 st = self.state
                 st.vx[hit] = st.vy[hit] = st.yaw_rate[hit] = 0.0
@@ -386,7 +388,9 @@ class BatchedEnv:
             s.blend_speed,
             self.agent_dt,
             s.drift_reward,
+            self.track.bend[self.segment],
         )
+        terms[:, rewards.WALL] = rewards.wall_term(self.gap, st.vx, s.room, self.agent_dt)
         terms[:, rewards.JERK] = jerk
         terms[:, rewards.G_FORCE] = rewards.g_force_term(self.senses.accel, self.agent_dt)
         return terms

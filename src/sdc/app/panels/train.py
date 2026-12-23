@@ -54,6 +54,7 @@ SLIDERS = {
     "drift": ("Slide sideways", 2.0, "{:.2f}"),
     "jerk": ("Smooth inputs", 2.0, "{:.2f}"),
     "g_force": ("Gentle corners", 5.0, "{:.2f}"),
+    "wall": ("Room to walls", 5.0, "{:.2f}"),
 }
 TRACK_CHOICES = ["Random", "Random + mine", "Only mine"]
 

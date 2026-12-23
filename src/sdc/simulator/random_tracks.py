@@ -5,6 +5,10 @@ or out a random amount, a few times over. Pushing in makes the dents, hairpins a
 that a plain hull or circle never has. The outline is then blurred along its length to round
 off sharp corners (a spline through the points would keep them sharp), and checked like a
 drawn track.
+
+Tracks made that way have no real corners, and drivers that only knew them crashed on drawn
+ones. So a share of the tracks (`corners`) is made like a drawing instead: straights, joined by
+corners from the sharpest the pen can draw to wide sweeps.
 """
 
 from __future__ import annotations
@@ -22,6 +26,8 @@ from sdc.simulator import geometry as geo
 from sdc.simulator.geometry import Array
 from sdc.simulator.track import Track, TrackSpec, find_problems
 
+SHARPEST = 1.15  # tightest corner, in half widths; the drawing pen gets about this sharp
+
 
 @dataclass(frozen=True)
 class TrackGenSettings(Settings):
@@ -38,6 +44,11 @@ class TrackGenSettings(Settings):
     spacing: float = 0.25
     resolution: float = 0.05
     max_attempts: int = 200
+    # the share of tracks made of straights and corners, how many points they start from, and
+    # the radius of their widest corner
+    corners: float = 0.0
+    corner_points: tuple[int, int] = (4, 12)
+    corner_radius: float = 5.0
 
     def validate(self) -> None:
         lo, hi = self.points
@@ -49,6 +60,10 @@ class TrackGenSettings(Settings):
             raise SettingsError("width must be (min, max) with 0 < min <= max")
         if self.min_radius < 0:
             raise SettingsError("min_radius can't be negative")
+        if not 0 <= self.corners <= 1:
+            raise SettingsError("corners must be in [0, 1]")
+        if not 4 <= self.corner_points[0] <= self.corner_points[1]:
+            raise SettingsError("corner_points must be (min, max) with min >= 4")
 
 
 def generate(
@@ -56,6 +71,8 @@ def generate(
 ) -> TrackSpec:
     """A random valid closed track. Raises RuntimeError if none is found within max_attempts."""
     cfg = settings or TrackGenSettings()
+    if cfg.corners > 0 and rng.random() < cfg.corners:
+        return _with_corners(rng, cfg, track_id)
     for _ in range(cfg.max_attempts):
         line = _smooth(_control_polygon(rng, cfg), cfg)
         if np.abs(geo.curvature(line, closed=True)).max() * cfg.min_radius > 1:
@@ -76,6 +93,66 @@ def generate(
             resolution=cfg.resolution,
         )
     raise RuntimeError(f"no valid track after {cfg.max_attempts} attempts; loosen the settings")
+
+
+def _with_corners(rng: np.random.Generator, cfg: TrackGenSettings, track_id: str) -> TrackSpec:
+    """A track of straights and corners, each corner with a radius of its own."""
+    width = float(rng.uniform(*cfg.width))
+    # simple shapes are the easiest to get right, so without asking for a number of turns nearly
+    # every track would be a plain box. 1 is a loop that only turns one way
+    turns = rng.uniform(1.0, 2.5)
+    for attempt in range(cfg.max_attempts):
+        poly = _spiky_polygon(rng, cfg)
+        if _turns(poly) < turns * (1 - attempt / cfg.max_attempts):
+            continue
+        line = _round_corners(poly, rng, SHARPEST * width / 2, cfg.corner_radius)
+        if line is None:
+            continue
+        line = geo.resample(line, cfg.spacing, closed=True)
+        widths = np.full(len(line), width)
+        if find_problems(line, widths, closed=True):
+            continue
+        points = [(float(x), float(y)) for x, y in line]
+        return TrackSpec(track_id, points, widths.tolist(), closed=True, resolution=cfg.resolution)
+    raise RuntimeError(f"no valid track after {cfg.max_attempts} attempts; loosen the settings")
+
+
+def _turns(poly: Array) -> float:
+    """How many full turns a car makes going round, left and right both counted."""
+    edge = np.roll(poly, -1, axis=0) - poly
+    heading = np.arctan2(edge[:, 1], edge[:, 0])
+    return float(np.abs(geo.wrap_angle(np.roll(heading, -1) - heading)).sum() / (2 * np.pi))
+
+
+def _spiky_polygon(rng: np.random.Generator, cfg: TrackGenSettings) -> Array:
+    """Points round a centre, some near it and some far: boxes, triangles, stars and hairpins."""
+    n = int(rng.integers(cfg.corner_points[0], cfg.corner_points[1] + 1))
+    angle = 2 * np.pi * (np.arange(n) + rng.uniform(-0.4, 0.4, n)) / n
+    far = cfg.size * rng.uniform(rng.uniform(0.2, 0.9), 1.0, n) * 1.2
+    return np.column_stack([far * np.cos(angle), far * np.sin(angle)])
+
+
+def _round_corners(
+    poly: Array, rng: np.random.Generator, tightest: float, widest: float
+) -> Array | None:
+    """The polygon with every corner replaced by an arc. None if one doesn't fit."""
+    into = poly - np.roll(poly, 1, axis=0)
+    length = np.linalg.norm(into, axis=1)
+    into /= length[:, None]
+    out = np.roll(into, -1, axis=0)
+    turn = np.arctan2(geo.cross2(into, out), (into * out).sum(axis=1))
+    # an arc of radius r starts r x tan(turn / 2) before the corner: at most half the edge
+    room = 0.48 * np.minimum(length, np.roll(length, -1)) / np.tan(np.abs(turn) / 2)
+    if (room < tightest).any():
+        return None
+    wanted = np.exp(rng.uniform(np.log(tightest), np.log(max(widest, tightest)), len(poly)))
+    pieces = []
+    for corner, a, angle, r in zip(poly, into, turn, np.minimum(wanted, room), strict=True):
+        start = corner - a * r * np.tan(abs(angle) / 2)
+        side = np.sign(angle) * np.array([-a[1], a[0]])  # towards the arc's centre
+        t = np.linspace(0, abs(angle), 2 + int(abs(angle) * r / 0.05))[:, None]
+        pieces.append(start + r * (np.sin(t) * a + (1 - np.cos(t)) * side))
+    return np.vstack(pieces)
 
 
 def _control_polygon(rng: np.random.Generator, cfg: TrackGenSettings) -> Array:

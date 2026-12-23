@@ -205,12 +205,12 @@ def cloud_kaggle(args: argparse.Namespace) -> int:
     names = args.run or [Path(s).stem for s in args.settings]
     kernel = f"{kaggle.user()}/{args.kernel or kaggle.slug(names[0])}"
     folder = data_dir() / "cloud" / kernel.split("/")[1]
-    kaggle.push(folder / "push", kernel, url, digest, worker_args)
-    print(f"pushed {kernel}: https://www.kaggle.com/code/{kernel} (live log under Logs)")
     if not args.wait:
+        kaggle.push(folder / "push", kernel, url, digest, worker_args)
+        print(f"pushed {kernel}: https://www.kaggle.com/code/{kernel} (live log under Logs)")
         print(f"later: sdc cloud ... --kaggle --wait, or `kaggle kernels output {kernel}`")
         return 0
-    state = kaggle.follow(kernel)
+    kernel, state = kaggle.push_and_follow(folder / "push", kernel, url, digest, worker_args)
     zips = kaggle.download(kernel, folder / "output")
     for archive in zips:
         info = import_run(archive, runs_dir())

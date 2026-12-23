@@ -1,9 +1,11 @@
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
 
 from sdc.drivers.sac import SACSettings
+from sdc.settings import SettingsError
 from sdc.simulator.settings import EnvSettings
 from sdc.training import kaggle_worker as worker
 from sdc.training.library import import_run
@@ -76,3 +78,36 @@ def test_kaggle_status_of_a_new_kernel_is_none(monkeypatch):
 
     monkeypatch.setattr(kaggle, "kaggle", denied)
     assert kaggle.status("me/sdc-new") == "none"
+
+
+@pytest.mark.parametrize("ran_before", [False, True])
+def test_a_run_stuck_in_the_queue_starts_over(tmp_path, monkeypatch, ran_before):
+    from sdc.training import kaggle
+
+    states = {"me/sdc-r": ["complete", "complete", "queued", "complete"]} if ran_before else {}
+    pushed, deleted = [], []
+
+    def fake(*args: str) -> str:
+        if args[1] == "push":
+            name = json.loads((tmp_path / "kernel-metadata.json").read_text())["id"]
+            pushed.append(name)
+            states.setdefault(name, ["queued"] if len(pushed) == 1 else ["running", "complete"])
+        elif args[1] == "delete":
+            deleted.append(args[2])
+        elif args[2] not in states:
+            raise SettingsError("404 not found")
+        else:
+            left = states[args[2]]
+            now = left.pop(0) if len(left) > 1 else left[0]
+            return f'has status "KernelWorkerStatus.{now.upper()}"'
+        return ""
+
+    monkeypatch.setattr(kaggle, "kaggle", fake)
+    monkeypatch.setattr(kaggle, "PATIENCE", -1.0)
+    monkeypatch.setattr(kaggle.time, "sleep", lambda _: None)
+    kernel, state = kaggle.push_and_follow(tmp_path, "me/sdc-r", "https://x/w.py", "f" * 64, [])
+    assert state == "complete"
+    if ran_before:  # its earlier results are still there, so it is left to wait
+        assert pushed == ["me/sdc-r"] and not deleted
+    else:
+        assert deleted == ["me/sdc-r"] and pushed == ["me/sdc-r", kernel] and kernel != "me/sdc-r"

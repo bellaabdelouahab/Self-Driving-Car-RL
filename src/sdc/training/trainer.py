@@ -280,8 +280,9 @@ class Trainer:
         row = {"transitions": self.transitions, **result.as_row()}
         add_row(self.folder / "eval.csv", row)
         log.info("eval at %d: %s", self.transitions, result.as_row())
-        if result.laps > self.best:
-            self.best = result.laps
+        score = result.score(self.settings.best_by)
+        if score > self.best:
+            self.best = score
             self.agent.save_policy(self.folder / "best.keras")
         if self.curriculum is not None and self.curriculum.advance(result.laps):
             log.info("curriculum: on to stage %d, %s", self.curriculum.stage, self.curriculum.name)

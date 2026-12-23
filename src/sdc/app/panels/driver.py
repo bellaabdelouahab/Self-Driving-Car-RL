@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 
 ABOUT = {
     "racer": "the fastest, but only on good tyres",
+    "quick": "fast on any track: draw it a sharp corner",
+    "drifter": "slides through corners: draw it a square",
     "all-rounder": "drives a changed car well: try the Car panel",
     "adaptive": "feels its grip: lower it in the Car panel",
     "steady": "slower, and hardly ever crashes",

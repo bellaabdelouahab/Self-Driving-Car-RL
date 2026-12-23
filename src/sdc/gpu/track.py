@@ -32,6 +32,7 @@ class Tracks(NamedTuple):
     points: jax.Array  # (T,) centre line points (= segments, closed)
     width: jax.Array  # (T, P)
     heading: jax.Array  # (T, P)
+    bend: jax.Array  # (T, P) `Track.bend`
     length: jax.Array  # (T,)
     patches: jax.Array  # (T, K, 4) x, y, radius, grip; padding has grip 1
     discs: jax.Array  # (T, LAYOUTS, D, 3) obstacle layouts: x, y, radius; padding is NO_DISC
@@ -79,6 +80,7 @@ def stack_tracks(tracks: list[Track], env: EnvSettings, seed: int = 0) -> tuple[
             points=jnp.asarray([len(t.centerline) for t in tracks]),
             width=jnp.asarray(np.stack([pad(t.width, (points,), 1.0) for t in tracks])),
             heading=jnp.asarray(np.stack([pad(t.headings, (points,)) for t in tracks])),
+            bend=jnp.asarray(np.stack([pad(t.bend, (points,)) for t in tracks])),
             length=jnp.asarray([t.length for t in tracks]),
             patches=jnp.asarray(
                 np.stack([np.vstack([p, np.tile(no_patch, (k - len(p), 1))]) for p in found])

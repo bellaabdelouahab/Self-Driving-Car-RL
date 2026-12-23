@@ -120,9 +120,11 @@ xychart-beta
 
 Following the centre line with every corner at the limit of grip gives about 8.2 laps; the racer beats it by cutting corners on a racing line. How it got there, including what didn't work, is in [the story](docs/STORY.md).
 
-**Four built-in drivers**, each with its own character:
+**Six built-in drivers**, each with its own character:
 
 - **racer** is the fastest, but it only knows the car it trained on.
+- **quick** drives any track, sharp corners included, keeps some room to the walls and feels its tyre grip.
+- **drifter** slides through corners and drives straight in between.
 - **all-rounder** trained with random grip and faults that strike mid-drive, so it copes with a changed car.
 - **adaptive** has a memory. It feels how the car responds, works out its own tyre grip and slows down when it drops.
 - **steady** is slow (about 2.8 laps a minute) and hardly ever crashes: twice in 768 car-minutes at 100%, 70% and 60% grip.
@@ -134,6 +136,17 @@ Following the centre line with every corner at the limit of grip gives about 8.2
 | Tyre grip 70% | 2.32 (19) | **3.35** (2.3) | 3.27 (**0.02**) |
 
 Try it: pick adaptive in the Driver menu, lower the tyre grip in the Car menu, and watch the grip it feels follow. With its memory frozen it crashes about 8 times a minute at 70% grip. Below 70% it still crashes: every other minute at 60%, more at 50%.
+
+On sharp corners, the kind you get by drawing a square or a triangle, at normal grip:
+
+| Drawn sharp tracks | racer | all-rounder | adaptive | quick | drifter |
+|---|---|---|---|---|---|
+| Speed, m/s | **4.46** | 4.32 | 3.97 | 4.35 | 3.64 |
+| Crashes per minute | 0.83 | 1.21 | 2.07 | **0** | **0** |
+
+![The drifter on three sharp tracks, orange where it slides](docs/media/drifter.gif)
+
+Quick crashes about once every six minutes at 70% grip, and about once a minute or more at 50%.
 
 ## Commands
 

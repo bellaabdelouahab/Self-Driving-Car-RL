@@ -64,7 +64,9 @@ class Loop:
             self.ready_at = max(self.ready_at, env.n * s.memory.sequence)
         updates = round(max(s.transitions - s.sac.learning_starts, 0) * s.sac.replay_ratio)
         inputs = self.senses + env.context_size
-        self.sac = SAC(inputs, s.sac, gpu.final_learning_rate, updates)
+        self.sac = SAC(
+            inputs, s.sac, gpu.final_learning_rate, updates, gpu.average_critics, gpu.adam_beta2
+        )
         self.updates_per_call = max(1, round(env.n * gpu.steps_per_call * s.sac.replay_ratio))
         self.fixed_weights = jnp.broadcast_to(
             jnp.asarray(s.env.rewards.vector(), jnp.float32), (env.n, len(rewards.TERMS))

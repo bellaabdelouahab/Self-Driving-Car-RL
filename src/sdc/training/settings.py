@@ -27,12 +27,18 @@ class GpuSettings(Settings):
     # None keeps it constant. Late in long runs a high rate keeps pushing speed up and
     # crashes follow, so it settles what was learnt instead
     final_learning_rate: float | None = None
+    # judge an action by the mean of the two critics instead of the lower one, and forget old
+    # gradients sooner: both help with few, large updates (arxiv.org/abs/2512.01996)
+    average_critics: bool = False
+    adam_beta2: float = 0.999
 
     def validate(self) -> None:
         if self.cars < 1 or self.steps_per_call < 1:
             raise SettingsError("jax: cars and steps_per_call must be positive")
         if self.final_learning_rate is not None and self.final_learning_rate <= 0:
             raise SettingsError("jax: final_learning_rate must be positive")
+        if not 0 < self.adam_beta2 < 1:
+            raise SettingsError("jax: adam_beta2 must be between 0 and 1")
 
 
 @dataclass(frozen=True)
@@ -49,6 +55,8 @@ class TrainSettings(Settings):
     # length of an evaluation drive; None = the training episodes'. Longer than those, laps
     # measure endurance instead of hitting the ceiling of speed x episode length
     eval_seconds: float | None = None
+    # what makes a driver the best one of its run: laps, or its whole goal (the reward)
+    best_by: Literal["laps", "return"] = "laps"
     # the safety brake (simulator/safety_brake.py) between the policy and the car, in training and
     # evaluation alike, so the policy learns to drive inside it; None = off
     safety: SafetySettings | None = None

@@ -92,8 +92,24 @@ def test_drift_term_needs_drift_speed_and_progress():
     assert rewards.drift_term(slip, vx, progress, False, 1.5, 0.05, s).tolist() == [0] * 5
 
 
+def test_drifting_can_pay_in_corners_only():
+    s = DriftSettings(corners_only=True)
+    slip, vx, progress = np.radians([30.0] * 3), np.full(3, 4.0), np.full(3, 0.2)
+    bend = np.array([1.0, 0.5, 0.0])  # a corner, its edge, a straight
+    term = rewards.drift_term(slip, vx, progress, True, 1.5, 0.05, s, bend)
+    full = s.cap * 4.0 * 0.05
+    assert term.tolist() == pytest.approx([full, 0, -full])
+
+
+def test_driving_close_to_a_wall_costs_more_the_closer_it_is():
+    gap = np.array([0.0, 0.2, 0.4, 3.0, -0.01])
+    term = rewards.wall_term(gap, np.full(5, 4.0), room=0.4, dt=0.05)
+    assert term.tolist() == pytest.approx([0.2, 0.05, 0, 0, 0.2])
+    assert rewards.wall_term(gap, np.zeros(5), room=0.4, dt=0.05).tolist() == [0] * 5
+
+
 def test_combine_scales_by_total_weight():
-    terms = np.array([[0.4, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0]])
+    terms = np.array([[0.4, 0.5, 1.0, 0, 0, 0, 0, 0], [0, 0, 1.0, 1.0, 0, 0, 0, 0]])
     w = RewardWeights(progress=1, speed=0, time=0.5, crash=8.5).vector()
     assert rewards.combine(terms, w) == pytest.approx([(0.4 - 0.5) / 10, (-0.5 - 8.5) / 10])
 
@@ -125,10 +141,10 @@ def test_observation_and_context_shapes(car, ring):
     env = make(car, ring)
     obs = env.reset()
     assert obs.shape == (4, 32 + 8) and obs.dtype == np.float32
-    assert env.context.shape == (4, 13)
+    assert env.context.shape == (4, 14)
     hw = make(car, ring, observation="hardware")
     assert hw.reset().shape == (4, 32 + 7)  # with the accelerometer, without sideways speed
-    assert hw.context.shape == (4, 12)  # no grip
+    assert hw.context.shape == (4, 13)  # no grip
 
 
 def test_start_on_the_centre_line_facing_along_it(car, ring):
