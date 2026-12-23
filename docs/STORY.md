@@ -78,7 +78,7 @@ The best driver was a third of the way in. **What I learned:** keep the best one
 
 ## 6. The racer meets a worn tyre
 
-Then I changed the car while it drove. With 70% of its tyre grip the racer crashed 18 times a
+Then I changed the car while it drove. With 70% of its tyre grip the racer crashed 19 times a
 minute. It had learned one car by heart.
 
 The **all-rounder** practised on cars that break: random grip, steering that pulls, failing
@@ -86,9 +86,9 @@ brakes. It is slightly slower on a good car and crashes far less on a bad one.
 
 | Laps a minute (crashes a minute) | Racer | All-rounder |
 |---|---|---|
-| The car as built | **4.15** (0) | 3.87 (0) |
-| Steering pulls right | 3.61 (3.4) | **3.88** (0.1) |
-| 70% tyre grip | 2.30 (18) | **3.34** (2.3) |
+| The car as built | **4.16** (0) | 3.87 (0) |
+| Steering pulls right | 3.65 (3.0) | **3.89** (0.02) |
+| 70% tyre grip | 2.32 (19) | **3.35** (2.3) |
 
 ## 7. Feeling the road
 
