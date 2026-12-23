@@ -76,7 +76,7 @@ class DrawTool:
         if s.cursor is not None:
             kinds = sorted({p.kind for p in s.problems})
             why = "bend too tight" if kinds == ["knot"] else "too close to the track"
-            return f"{why}: go back over the road to erase"
+            return f"{why}: go back to erase"
         if s.near_start(*self.mouse):
             return "let go to close the loop"
         length = s.length_since(0)
