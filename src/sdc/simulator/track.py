@@ -16,7 +16,6 @@ from typing import Any, ClassVar, Literal
 
 import numpy as np
 from numba import njit
-from scipy import ndimage
 from scipy.ndimage import gaussian_filter1d, maximum_filter1d
 from scipy.spatial import cKDTree
 
@@ -104,19 +103,20 @@ def find_problems(
     reach = float(np.max(w)) + margin
     if start:
         near = tree.query_ball_point(p[start:], r=reach)
-        pairs = sorted({(min(i, j), max(i, j)) for i, js in enumerate(near, start) for j in js})
+        found = {(min(i, j), max(i, j)) for i, js in enumerate(near, start) for j in js if i != j}
+        pairs = np.array(sorted(found), dtype=np.int64).reshape(-1, 2)
     else:
-        pairs = sorted(tree.query_pairs(r=reach))
-    for i, j in pairs:
-        clearance = (w[i] + w[j]) / 2 + margin
-        if np.linalg.norm(p[i] - p[j]) >= clearance:
-            continue
-        along = abs(s[j] - s[i])
-        if closed:
-            along = min(along, length - along)
-        # anything nearer than a half circle of the tightest legal bend is just a neighbour
-        if along > clearance * math.pi / 2:
-            problems.append(TrackProblem(i, "overlap", j))
+        pairs = tree.query_pairs(r=reach, output_type="ndarray")
+        pairs = pairs[np.lexsort((pairs[:, 1], pairs[:, 0]))]
+    a, b = pairs.T
+    clearance = (w[a] + w[b]) / 2 + margin
+    apart = np.linalg.norm(p[a] - p[b], axis=1)
+    along = np.abs(s[b] - s[a])
+    if closed:
+        along = np.minimum(along, length - along)
+    # anything nearer than a half circle of the tightest legal bend is just a neighbour
+    too_close = (apart < clearance) & (along > clearance * math.pi / 2)
+    problems += [TrackProblem(int(i), "overlap", int(j)) for i, j in pairs[too_close]]
     return problems
 
 
@@ -154,12 +154,56 @@ def polygon_mask(rows: int, cols: int, points: np.ndarray) -> np.ndarray:
     return inside
 
 
+@njit(cache=True)
+def cells_to(target: np.ndarray) -> np.ndarray:
+    """How far every cell is from the nearest True cell, in cells (Meijster's exact method)."""
+    rows, cols = target.shape
+    far = rows + cols
+    # first up and down each column...
+    gap = np.empty((rows, cols), dtype=np.int64)
+    for row in range(rows):
+        for col in range(cols):
+            above = gap[row - 1, col] + 1 if row else far
+            gap[row, col] = 0 if target[row, col] else min(above, far)
+    for row in range(rows - 2, -1, -1):
+        for col in range(cols):
+            gap[row, col] = min(gap[row, col], gap[row + 1, col] + 1)
+    # ...then along each row: which column's nearest cell wins, and from where on
+    out = np.empty((rows, cols))
+    winner = np.empty(cols, dtype=np.int64)
+    since = np.empty(cols, dtype=np.int64)
+    for row in range(rows):
+        g = gap[row]
+        last = 0
+        winner[0] = since[0] = 0
+        for col in range(1, cols):
+            while last >= 0:
+                old, at = winner[last], since[last]
+                if (at - old) ** 2 + g[old] ** 2 <= (at - col) ** 2 + g[col] ** 2:
+                    break
+                last -= 1
+            if last < 0:
+                last = 0
+                winner[0], since[0] = col, 0
+            else:
+                old = winner[last]
+                beat = (col**2 - old**2 + g[col] ** 2 - g[old] ** 2) // (2 * (col - old)) + 1
+                if beat < cols:
+                    last += 1
+                    winner[last], since[last] = col, beat
+        for col in range(cols - 1, -1, -1):
+            old = winner[last]
+            out[row, col] = math.sqrt((col - old) ** 2 + g[old] ** 2)
+            if col == since[last]:
+                last -= 1
+    return out
+
+
 def signed_distance(free: np.ndarray, res: float) -> Array:
     """Metres from every cell to the nearest wall, negative inside walls."""
-    inside = ndimage.distance_transform_edt(free)
-    outside = ndimage.distance_transform_edt(~free)
+    signed = cells_to(~free) - cells_to(free)
     # cell centres sit half a cell from the boundary
-    return np.asarray((inside - outside - 0.5 * np.sign(inside - outside)) * res)
+    return np.asarray((signed - 0.5 * np.sign(signed)) * res)
 
 
 @dataclass

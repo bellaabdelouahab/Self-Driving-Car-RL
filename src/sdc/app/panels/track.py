@@ -10,6 +10,7 @@ from sdc.app.menu import Tab
 from sdc.app.panels.common import more, note
 from sdc.app.themes import THEMES
 from sdc.app.track_drawing import WIDTH_RANGE
+from sdc.app.track_picker import TrackPicker
 from sdc.app.widgets import DIM, FAINT, SMALL, BigButton, Button, Choice, Label, Slider
 
 if TYPE_CHECKING:
@@ -35,7 +36,7 @@ def track_tab(w: Window) -> Tab:
         panel = w.menu.panels[w.menu.index("Track")]
         panel.title.text = "Drawing a track" if now_drawing else "The track"
         if panel.subtitle is not None:
-            panel.subtitle.text = "let go near the start to close it" if now_drawing else ""
+            panel.subtitle.text = "come back to the start to close it" if now_drawing else ""
         if switch.show(1 if now_drawing else 0):
             w.menu_changed()
         (update_draw if now_drawing else update_pick)()
@@ -44,12 +45,13 @@ def track_tab(w: Window) -> Tab:
         number = f"{w.track_index + 1} of {len(w.tracks)}"
         return number + ["", ", cones", ", people"][obstacle_index(w)]
 
-    about = "let go near the start to close it"  # the longest line it shows
+    about = "come back to the start to close it"  # the longest line it shows
     return Tab("Track", Column(switch), update, "The track", about, icon="tracks", picked=picked)
 
 
 def picking(w: Window) -> tuple[Column, Callable[[], None]]:
     shown, warning = note(), note()
+    picker = TrackPicker(w.tracks, w.pick_track)
     names = [name.capitalize() for name in THEMES]
     now = THEMES.index(w.world.theme.name)
     look = Choice(names, now, lambda i: w.set_theme(THEMES[i]))
@@ -59,6 +61,8 @@ def picking(w: Window) -> tuple[Column, Callable[[], None]]:
         track = w.scene.track
         kind = "loop" if track.closed else "open track"
         shown.text = w.track_status or f"a {track.length:.0f} m {kind}"
+        own = w.training is None and w.playback is None
+        picker.show(w.track_index if own else -1)
         look.set(THEMES.index(w.world.theme.name))
         obstacles.set(obstacle_index(w))
         warning.text = ""
@@ -67,8 +71,10 @@ def picking(w: Window) -> tuple[Column, Callable[[], None]]:
 
     body = Column(
         shown,
-        Row(Button("Next track", w.next_track), Button("New random track", w.generate_track)),
-        BigButton("Draw my own", w.start_drawing),
+        picker,
+        Row(
+            BigButton("Draw my own", w.start_drawing), Button("New random track", w.generate_track)
+        ),
         Label("On the road", DIM),
         obstacles,
         warning,

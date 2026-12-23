@@ -155,3 +155,37 @@ def test_drawing_a_large_track_stays_interactive():
     per_point = (time.perf_counter() - start) / len(big)
     assert s.close()
     assert per_point < 0.05, f"{per_point * 1000:.1f} ms per mouse move"
+
+
+@pytest.mark.parametrize(
+    "turns, wide", [(0.93, 1.0), (1.0, 1.0), (1.08, 1.0), (1.0, 1.2), (1.0, 0.8)]
+)
+def test_a_loop_closes_however_roughly_it_comes_back(turns, wide):
+    """Stopping short, going too far, or coming back beside the start."""
+    s = Stroke(width=2.0)
+    drift = np.linspace(1, wide, 400)[:, None]
+    draw(s, circle(12, turns=turns) * drift)
+    assert s.close(), s.close_error
+    curve = s.curve()
+    assert not find_problems(curve.points, curve.widths, closed=True)
+
+
+def test_coming_back_to_the_start_closes_and_undo_reopens_it():
+    s = Stroke(width=2.0)
+    ring = circle(10)
+    draw(s, ring)
+    assert s.closed  # without letting go of the button
+    joined = len(s.controls)
+    assert s.undo() and not s.closed and len(s.controls) < joined
+    s.add(*ring[-1])
+    assert not s.closed  # still at the start: it doesn't snap shut again
+    assert s.close()
+
+
+def test_letting_go_a_little_short_of_the_start_closes():
+    s = Stroke(width=2.0)
+    ring = circle(12, turns=0.94)
+    draw(s, ring)
+    assert not s.closed
+    s.let_go(*ring[-1])
+    assert s.closed
