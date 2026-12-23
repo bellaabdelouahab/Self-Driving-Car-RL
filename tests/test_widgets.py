@@ -6,6 +6,7 @@ from sdc.app.hud import LapTimer, lap_time
 from sdc.app.layout import Collapsible, Column, Row, Switch
 from sdc.app.menu import KEY_1, KEY_ESCAPE, KEY_H, BottomMenu, Tab
 from sdc.app.panels import GOALS
+from sdc.app.scrolling import ScrollBox
 from sdc.app.welcome import Welcome
 from sdc.app.widgets import PAD, ROW, Button, Choice, Label, Rect, Slider, Toggle
 
@@ -262,16 +263,57 @@ def test_a_panel_too_tall_for_the_window_scrolls():
     menu.layout(800, 400, 1.0)
     menu.toggle(0)
     panel = menu.panel
-    assert panel.rect.y + panel.rect.h <= 400 and panel.overflow > 0
+    assert panel.rect.y + panel.rect.h <= 400 and panel.box.overflow > 0
     last = buttons[-1].rect
     assert menu.widget_at(last.x + 1, last.y + 1) is None  # out of sight: not clickable
     x, y = panel.rect.x + 5, panel.rect.y + 5
     assert menu.on_mouse_scroll(x, y, 0, -100)  # far down: stops at the end
-    assert panel.scroll == panel.overflow
+    assert panel.box.scroll == panel.box.overflow
     last = buttons[-1].rect
-    assert panel.view.contains(last.x + 1, last.y + 1)
+    assert panel.box.view.contains(last.x + 1, last.y + 1)
     assert menu.widget_at(last.x + 1, last.y + 1) is buttons[-1]
     assert not menu.on_mouse_scroll(790, 390, 0, 1)  # outside the panel: the camera zooms
+
+
+def scrolling_menu(tall=100):
+    buttons = [Button(str(i)) for i in range(30)]
+    inner = ScrollBox(Column(*buttons), tall)
+    menu = BottomMenu([Tab("A", Column(inner, *[Button("more") for _ in range(20)]))])
+    menu.layout(800, 400, 1.0)
+    menu.toggle(0)
+    return menu, inner, buttons
+
+
+def test_the_scroll_bar_can_be_dragged():
+    menu, inner, _ = scrolling_menu()
+    handle = inner.handle()
+    x, y = handle.x + 2, handle.y + handle.h - 3
+    menu.on_mouse_press(x, y, 1, 0)
+    assert inner.scroll == 0  # grabbing it doesn't make it jump
+    menu.on_mouse_drag(x, y - 20)
+    assert 0 < inner.scroll < inner.overflow
+    menu.on_mouse_drag(x + 50, y - 900)  # the mouse may leave it
+    assert inner.scroll == inner.overflow
+    menu.on_mouse_release()
+    menu.on_mouse_press(x, inner.rect.y + inner.rect.h - 1, 1, 0)  # beside it: jumps there
+    assert inner.scroll == 0
+
+
+def test_the_wheel_scrolls_the_list_first_and_then_the_panel():
+    menu, inner, _ = scrolling_menu()
+    x, y = inner.rect.x + 5, inner.rect.y + 5
+    menu.on_mouse_scroll(x, y, 0, -100)
+    assert inner.scroll == inner.overflow and menu.panel.box.scroll == 0
+    menu.on_mouse_scroll(x, y, 0, -1)
+    assert menu.panel.box.scroll > 0
+
+
+def test_a_scrolling_list_can_show_any_of_its_rows():
+    _, inner, buttons = scrolling_menu()
+    for button in (buttons[20], buttons[3]):
+        inner.reveal(button)
+        r, v = button.rect, inner.view
+        assert v.y - 0.01 <= r.y and r.y + r.h <= v.y + v.h + 0.01
 
 
 def test_switch_shows_one_child_and_reports_changes():

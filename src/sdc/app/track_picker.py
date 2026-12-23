@@ -1,4 +1,4 @@
-"""Small pictures of the tracks, a page at a time. Click one to drive it."""
+"""Small pictures of the tracks in a list that scrolls. Click one to drive it."""
 
 from __future__ import annotations
 
@@ -7,36 +7,37 @@ from collections.abc import Callable
 import numpy as np
 
 from sdc.app.layout import Column, Row
+from sdc.app.scrolling import ScrollBox
 from sdc.app.widgets import (
     ACCENT,
     CLEAR,
     DIM,
     FACE,
+    GAP,
     RADIUS,
     SMALL,
-    Button,
     Color,
-    Label,
     Widget,
     _fit,
 )
 from sdc.simulator.track import Track
 
-ACROSS, DOWN = 3, 2  # pictures on a page
+ACROSS = 3  # pictures in a row
+SHOWN = 2.5  # rows in view
 WIDTH, HEIGHT = 104, 78  # of one, in points
 CAPTION, EDGE = 16, 8  # points: room for the text, and around the shape
 ROAD: Color = (196, 200, 208, 255)
 
 
 class Thumbnail(Widget):
-    """One track seen from above. Empty when there is no track for its place on the page."""
+    """One track seen from above. Empty, without a track, to fill up the last row."""
 
     interactive = True
 
-    def __init__(self, on_click: Callable[[Thumbnail], None]) -> None:
+    def __init__(self, track: Track | None, on_click: Callable[[Thumbnail], None]) -> None:
         super().__init__()
         self.on_click = on_click
-        self.track: Track | None = None
+        self.track = track
         self.active = False
 
     def measure(self, ui: float) -> tuple[float, float]:
@@ -46,14 +47,10 @@ class Thumbnail(Widget):
         if self.track is not None:
             self.on_click(self)
 
-    def set(self, track: Track | None, active: bool) -> None:
+    def mark(self, active: bool) -> None:
         if active != self.active:
             self.active = active
             self.refresh()
-        if track is not self.track:
-            self.track = track
-            if self.batch is not None and self.shapes:
-                self.build(self.batch, self.group)
 
     def fitted(self) -> tuple[np.ndarray, np.ndarray]:
         """The track's walls in pixels around (0, 0), as big as the picture allows."""
@@ -94,35 +91,37 @@ class Thumbnail(Widget):
         road.position = (r.x + r.w / 2, r.y + (r.h + CAPTION * ui) / 2)
 
 
-class TrackPicker(Column):
+class TrackPicker(ScrollBox):
     def __init__(self, tracks: list[Track], pick: Callable[[int], None]) -> None:
         self.tracks, self.pick = tracks, pick
-        self.page, self.picked = 0, -1
-        self.pictures = [Thumbnail(self._click) for _ in range(ACROSS * DOWN)]
-        self.where = Label(" " * 14, DIM)
-        back = Button("", lambda: self.turn(-1), icon="left")
-        on = Button("", lambda: self.turn(1), icon="right")
-        rows = [Row(*self.pictures[k * ACROSS : (k + 1) * ACROSS]) for k in range(DOWN)]
-        super().__init__(*rows, Row(back, on, self.where, stretch=False))
+        self.pictures: list[Thumbnail] = []
+        self.picked = -1
+        self.rows = Column()
+        super().__init__(self.rows, tall=SHOWN * (HEIGHT + GAP))
+        self.fill()
 
-    @property
-    def pages(self) -> int:
-        return max(1, -(-len(self.tracks) // len(self.pictures)))
-
-    def turn(self, by: int) -> None:
-        self.page = (self.page + by) % self.pages
-        self.show(self.picked)
+    def fill(self) -> bool:
+        """Make pictures of new tracks. True if there were any."""
+        if len(self.pictures) == len(self.tracks):
+            return False
+        self.rows.delete()
+        done = self.pictures[: len(self.tracks)]
+        new = [Thumbnail(t, self._click) for t in self.tracks[len(done) :]]
+        self.pictures = done + new
+        blanks = [Thumbnail(None, self._click) for _ in range(-len(self.tracks) % ACROSS)]
+        cells = [*self.pictures, *blanks]
+        self.rows.items = [Row(*cells[k : k + ACROSS]) for k in range(0, len(cells), ACROSS)]
+        return True
 
     def show(self, picked: int) -> None:
-        """Mark the picked track, turning to its page when it has changed."""
-        if picked != self.picked:
-            self.picked = picked
-            if picked >= 0:
-                self.page = picked // len(self.pictures)
-        first = self.page * len(self.pictures)
-        for k, picture in enumerate(self.pictures, first):
-            picture.set(self.tracks[k] if k < len(self.tracks) else None, k == picked)
-        self.where.text = f"page {self.page + 1} of {self.pages}"
+        """Mark the picked track, and scroll to it when it has changed."""
+        if picked == self.picked:
+            return
+        self.picked = picked
+        for k, picture in enumerate(self.pictures):
+            picture.mark(k == picked)
+        if picked >= 0:
+            self.reveal(self.pictures[picked])
 
     def _click(self, picture: Thumbnail) -> None:
-        self.pick(self.page * len(self.pictures) + self.pictures.index(picture))
+        self.pick(self.pictures.index(picture))
