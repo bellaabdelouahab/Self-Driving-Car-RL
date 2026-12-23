@@ -96,11 +96,15 @@ class SAC:
         settings: SACSettings,
         final_learning_rate: float | None = None,
         decay_updates: int = 0,
+        average_critics: bool = False,
+        beta2: float = 0.999,
     ) -> None:
         """With `final_learning_rate`, the rate falls on a cosine to it over `decay_updates`
         (each optimiser counts its own steps, so resuming carries on along the curve)."""
         self.s = settings
         self.inputs = inputs
+        self.join = jnp.add if average_critics else jnp.minimum
+        self.share = 0.5 if average_critics else 1.0
         clip = optax.clip_by_global_norm(settings.grad_clip)
         lr: float | optax.Schedule = settings.learning_rate
         if final_learning_rate is not None and decay_updates > 0:
@@ -110,7 +114,7 @@ class SAC:
                 alpha=final_learning_rate / settings.learning_rate,
             )
         self.learning_rate = lr
-        self.opt = optax.chain(clip, optax.adam(lr))
+        self.opt = optax.chain(clip, optax.adam(lr, b2=beta2))
         self.target_entropy = -float(CONTROLS)
 
     def init(self, key: jax.Array) -> State:
@@ -137,10 +141,9 @@ class SAC:
     def deterministic(actor: Params, x: jax.Array) -> jax.Array:
         return jnp.tanh(jnp.split(mlp(actor, x), 2, axis=-1)[0])
 
-    @staticmethod
-    def _q(critics: tuple[Params, Params], x: jax.Array, a: jax.Array) -> jax.Array:
+    def _q(self, critics: tuple[Params, Params], x: jax.Array, a: jax.Array) -> jax.Array:
         xa = jnp.concatenate([x, a], axis=-1)
-        return jnp.minimum(mlp(critics[0], xa)[:, 0], mlp(critics[1], xa)[:, 0])
+        return self.share * self.join(mlp(critics[0], xa)[:, 0], mlp(critics[1], xa)[:, 0])
 
     def update(self, st: State, b: Batch, key: jax.Array) -> tuple[State, jax.Array]:
         """One gradient step, in drivers/sac.py's order: critics, actor, alpha, targets.

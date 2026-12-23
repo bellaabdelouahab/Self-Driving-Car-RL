@@ -18,8 +18,8 @@ from sdc.training.settings import TrainSettings
 from sdc.training.trainer import Trainer
 
 OBS = 3
-NEW = 2 + len(rewards.TERMS)  # car part, drift flag, weights
-OLD = NEW - 2  # before jerk and g_force
+NEW = 5 + len(rewards.TERMS)  # car part, drift flag, weights
+OLD = NEW - 3  # before jerk, g_force and wall
 
 
 def contexts(n, seed=0):
@@ -48,7 +48,7 @@ def drop_new_terms(folder):
     """What the old code saved: replay terms without the new ones."""
     with np.load(folder / "replay.npz") as data:
         arrays = {k: data[k] for k in data.files}
-    arrays["terms"] = arrays["terms"][:, :-2]
+    arrays["terms"] = arrays["terms"][:, :-3]
     np.savez(folder / "replay.npz", **arrays)
 
 

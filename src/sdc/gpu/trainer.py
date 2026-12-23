@@ -162,8 +162,9 @@ class GpuTrainer:
             recorder.save(self.folder / "episodes" / f"{self.transitions}.npz")
         add_row(self.folder / "eval.csv", {"transitions": self.transitions, **result.as_row()})
         log.info("eval at %d: %s", self.transitions, result.as_row())
-        if result.laps > self.best:
-            self.best = result.laps
+        score = result.score(s.best_by)
+        if score > self.best:
+            self.best = score
             self._save_driver("best.keras")
         # the fewest crashes, more laps if equal: the one to pick when crashing matters most
         safety = (-result.crash_rate, result.laps)

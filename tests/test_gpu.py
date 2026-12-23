@@ -24,6 +24,7 @@ from sdc.simulator.env import BatchedEnv  # noqa: E402
 from sdc.simulator.lidar import LidarSettings  # noqa: E402
 from sdc.simulator.obstacles import ObstacleSettings  # noqa: E402
 from sdc.simulator.random_tracks import TrackPool  # noqa: E402
+from sdc.simulator.rewards import DriftSettings  # noqa: E402
 from sdc.simulator.settings import (  # noqa: E402
     DisturbanceSettings,
     EnvSettings,
@@ -104,6 +105,7 @@ def test_steps_like_the_numpy_env(drift: bool, disturbed: bool, grip: bool, hist
         disturbances=DISTURBED if disturbed else DisturbanceSettings(),
         randomise=RandomiseSettings(grip=(0.5, 1.3)) if grip else RandomiseSettings(),
         history=history,
+        drift_reward=DriftSettings(corners_only=grip),
     )
     track = TrackPool(2, seed=3).tracks[1]
     car = Car.builtin("drifter" if drift else "red")
@@ -262,7 +264,7 @@ def test_relabel_matches_the_numpy_one() -> None:
     context = np.hstack(
         [rng.standard_normal((8, 5)), driven / np.abs(driven).sum(1, keepdims=True)]
     ).astype(np.float32)
-    terms = rng.standard_normal((8, 7)).astype(np.float32)
+    terms = rng.standard_normal((8, 8)).astype(np.float32)
     weights = np.array(generalist.sample_weights(g, 0.99, jax.random.key(1), 8))
     weights[::2] = np.nan  # these keep the weights they were driven with
     want_reward, want_context = numpy_relabel(context, terms, weights)

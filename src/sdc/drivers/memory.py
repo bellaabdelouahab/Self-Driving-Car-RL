@@ -104,7 +104,7 @@ class Remembering:
             self.h = np.zeros((len(obs), self.units))
             self.c = np.zeros((len(obs), self.units))
         if self.first_design:
-            x = np.hstack([obs, context])
+            x = np.hstack([obs, context])[:, : self.p["wx"].shape[0]]  # without newer rewards
         else:
             start, stop = self.p["feels"].astype(int)
             x = obs[:, start:stop] * FEEL_SCALE

@@ -30,6 +30,12 @@ class EvalResult:
     # comfort: the mean g the passengers feel, and how much the controls move per second
     mean_g: float = 0.0
     jerk: float = 0.0
+    # per metre driven: how much of it too close to a wall, and how much sliding
+    wall: float = 0.0
+    drift: float = 0.0
+
+    def score(self, by: str) -> float:
+        return self.mean_return if by == "return" else self.laps
 
     def as_row(self) -> dict[str, float]:
         return {k: round(v, 4) for k, v in self.__dict__.items()}
@@ -74,7 +80,7 @@ def drive_once(
         forget()
     if recorder is not None:
         recorder.start(track)
-    total, felt, moved = np.zeros(env.n), np.zeros(env.n), np.zeros(env.n)
+    total, terms = np.zeros(env.n), np.zeros((env.n, len(rewards.TERMS)))
     laps, ends = np.zeros(env.n), [""] * env.n
     finished = np.zeros(env.n, dtype=bool)
     rows: list[tuple[float, ...]] = []
@@ -90,8 +96,7 @@ def drive_once(
         if forget is not None:
             forget(out.terminated | out.truncated)
         total += np.where(finished, 0, out.reward)
-        felt += np.where(finished, 0, out.terms[:, rewards.G_FORCE])
-        moved += np.where(finished, 0, out.terms[:, rewards.JERK])
+        terms += np.where(finished[:, None], 0, out.terms)
         done = (out.terminated | out.truncated) & ~finished
         for i in np.flatnonzero(done):
             metres, seconds = out.episode_progress[i], out.episode_steps[i] * env.agent_dt
@@ -103,8 +108,10 @@ def drive_once(
                     crashed,
                     total[i],
                     metres / seconds,
-                    felt[i] / seconds,
-                    moved[i] / seconds,
+                    terms[i, rewards.G_FORCE] / seconds,
+                    terms[i, rewards.JERK] / seconds,
+                    terms[i, rewards.WALL] / max(metres, 1.0),
+                    terms[i, rewards.DRIFT] / max(metres, 1.0),
                 )
             )
         finished |= done

@@ -11,13 +11,14 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any, ClassVar, Literal
 
 import numpy as np
 from numba import njit
 from scipy import ndimage
+from scipy.ndimage import gaussian_filter1d, maximum_filter1d
 from scipy.spatial import cKDTree
-from skimage import draw
 
 from sdc.settings import Settings, SettingsError
 from sdc.simulator import geometry as geo
@@ -129,6 +130,30 @@ class Pose:
     yaw: float
 
 
+@njit(cache=True)
+def polygon_mask(rows: int, cols: int, points: np.ndarray) -> np.ndarray:
+    """Which cells of a grid lie inside a polygon, its points given as (column, row).
+
+    Walking along a row, every edge crossed switches between outside and inside.
+    """
+    crossed = np.zeros((rows, cols + 1), dtype=np.bool_)
+    for i in range(len(points)):
+        x0, y0 = points[i - 1]
+        x1, y1 = points[i]
+        first, last = max(0, math.ceil(min(y0, y1))), min(rows, math.ceil(max(y0, y1)))
+        for row in range(first, last):
+            x = x0 + (row - y0) * (x1 - x0) / (y1 - y0)
+            col = min(max(0, math.ceil(x)), cols)
+            crossed[row, col] = not crossed[row, col]
+    inside = np.zeros((rows, cols), dtype=np.bool_)
+    for row in range(rows):
+        now = False
+        for col in range(cols):
+            now ^= crossed[row, col]
+            inside[row, col] = now
+    return inside
+
+
 def signed_distance(free: np.ndarray, res: float) -> Array:
     """Metres from every cell to the nearest wall, negative inside walls."""
     inside = ndimage.distance_transform_edt(free)
@@ -176,6 +201,18 @@ class Track:
     def resolution(self) -> float:
         return self.spec.resolution
 
+    @cached_property
+    def bend(self) -> Array:
+        """How much of a corner each segment is: 0 on a straight, 1 in a bend of 3 m or tighter.
+        The last metre before and the first after a corner count with it."""
+        spacing = self.length / len(self.headings)
+        ends = "wrap" if self.closed else "nearest"
+        tight = gaussian_filter1d(
+            geo.curvature(self.centerline, self.closed), 0.5 / spacing, mode=ends
+        )
+        corner = np.clip((np.abs(tight) - 1 / 8) / (1 / 3 - 1 / 8), 0, 1)
+        return np.asarray(maximum_filter1d(corner, 2 * round(1 / spacing) + 1, mode=ends))
+
     # --- map ---
 
     def _build_grid(self) -> None:
@@ -186,12 +223,10 @@ class Track:
         self.origin = lo
         cols, rows = np.ceil((hi - lo) / res).astype(int)
 
-        shape = (int(rows), int(cols))
-
         def fill(points: Array) -> np.ndarray:
             # a cell counts as inside when its centre is inside the polygon
             px = (points - lo) / res - 0.5
-            return draw.polygon2mask(shape, px[:, ::-1])
+            return polygon_mask(rows, cols, px)
 
         if self.closed:
             # fill the outer loop, then cut the inner one back out

@@ -16,8 +16,8 @@ from sdc.simulator.physics import GRAVITY
 
 # New terms go at the end with weight 0 by default: the context then starts with exactly what
 # an older model was trained on, so `context_for` can hand it just those columns
-TERMS = ("progress", "speed", "time", "crash", "drift", "jerk", "g_force")
-PROGRESS, SPEED, TIME, CRASH, DRIFT, JERK, G_FORCE = range(len(TERMS))
+TERMS = ("progress", "speed", "time", "crash", "drift", "jerk", "g_force", "wall")
+PROGRESS, SPEED, TIME, CRASH, DRIFT, JERK, G_FORCE, WALL = range(len(TERMS))
 G_LIMIT = 2.0  # g; a crash stops the car in one step, which would read as a huge spike
 
 
@@ -33,6 +33,7 @@ class RewardWeights(Settings):
     # comfort: how hard the controls change, and the g-forces the passengers feel
     jerk: float = 0.0
     g_force: float = 0.0
+    wall: float = 0.0  # driving closer to a wall than `EnvSettings.room`
 
     def validate(self) -> None:
         if min(self.vector()) < 0:
@@ -42,9 +43,7 @@ class RewardWeights(Settings):
 
     def vector(self) -> Array:
         """Weights with the sign each term enters the reward with."""
-        return np.array(
-            [self.progress, self.speed, self.time, self.crash, self.drift, self.jerk, self.g_force]
-        )
+        return np.array([getattr(self, term) for term in TERMS])
 
     def check_discount(self, gamma: float) -> None:
         """Stopping must never be cheaper than crashing.
@@ -62,7 +61,7 @@ class RewardWeights(Settings):
             )
 
 
-SIGNS = np.array([1.0, 1.0, -1.0, -1.0, 1.0, -1.0, -1.0])
+SIGNS = np.array([1.0, 1.0, -1.0, -1.0, 1.0, -1.0, -1.0, -1.0])
 
 
 def combine(terms: Array, weights: Array) -> Array:
@@ -79,6 +78,8 @@ class DriftSettings(Settings):
     slip_max_deg: float = 25.0  # full drift credit from here
     cap: float = 1.5  # a full drift pays this many times what clean progress pays
     spin_deg: float = 60.0  # body slip that ends the episode as a crash
+    # sliding pays only where the track bends, and costs as much on the straights
+    corners_only: bool = False
 
     def validate(self) -> None:
         if not 0 <= self.slip_min_deg < self.slip_max_deg:
@@ -95,6 +96,7 @@ def drift_term(
     blend_speed: float,
     dt: float,
     s: DriftSettings,
+    bend: Array | None = None,  # `Track.bend` where each car is, for `corners_only`
 ) -> Array:
     """Metres driven while sliding, times `cap`: a full drift pays up to `cap` times what the
     same distance of clean progress pays. Nothing in reverse, at low speed or without progress.
@@ -105,6 +107,8 @@ def drift_term(
     lo, hi = math.radians(s.slip_min_deg), math.radians(s.slip_max_deg)
     controlled = np.clip((np.abs(rear_slip) - lo) / (hi - lo), 0, 1)
     term = s.cap * controlled * np.maximum(vx, 0) * dt
+    if s.corners_only and bend is not None:
+        term = term * (2 * bend - 1)
     return np.where((progress > 0) & (vx > blend_speed) & drift_on, term, 0.0)
 
 
@@ -116,3 +120,9 @@ def jerk_term(controls: Array, last: Array) -> Array:
 def g_force_term(accel: Array, dt: float) -> Array:
     """g-seconds felt this step, from the body acceleration (cars, 2) in m/s²."""
     return np.minimum(np.hypot(accel[:, 0], accel[:, 1]) / GRAVITY, G_LIMIT) * dt
+
+
+def wall_term(gap: Array, vx: Array, room: float, dt: float) -> Array:
+    """Metres driven too close to a wall: nothing from `room` away, all of them touching it."""
+    close = np.clip(1 - gap / room, 0, 1)
+    return np.asarray(close**2 * np.maximum(vx, 0) * dt)

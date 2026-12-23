@@ -240,3 +240,24 @@ def test_generated_bends_are_not_tighter_than_min_radius():
     for _ in range(5):
         line = np.array(generate(rng, cfg).centerline)
         assert 1 / np.abs(geo.curvature(line, closed=True)).max() >= 1.3
+
+
+def test_tracks_with_corners_are_sharp_and_have_straights():
+    cfg = TrackGenSettings(corners=1.0)
+    tracks = TrackPool(6, seed=1, settings=cfg).tracks
+    tightest = [1 / np.abs(geo.curvature(t.centerline, True)).max() for t in tracks]
+    assert min(tightest) < 1.5 < TrackGenSettings().min_radius
+    for t in tracks:
+        assert t.closed and not find_problems(t.centerline, t.width, closed=True)
+        assert (t.bend == 0).any() and t.bend.max() == 1
+
+
+def test_corners_leave_the_usual_tracks_as_they_were():
+    usual = generate(np.random.default_rng(5))
+    assert generate(np.random.default_rng(5), TrackGenSettings(corners=0.0)) == usual
+
+
+def test_a_ring_bends_all_the_way_round_and_a_straight_nowhere():
+    assert Track(ring_spec(radius=2.5)).bend == pytest.approx(1.0)
+    assert Track(ring_spec(radius=10.0)).bend == pytest.approx(0.0)
+    assert Track(straight_spec()).bend == pytest.approx(0.0)
