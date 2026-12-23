@@ -25,7 +25,7 @@ def test_it_scrolls_to_the_picked_track_once():
     p, _, _ = picker(20)
     p.show(19)
     assert p.pictures[19].active and p.scroll > 0
-    p.scroll_by(-p.scroll)
+    p.scroll_to(0)
     p.show(19)  # looking around isn't undone
     assert p.scroll == 0
 

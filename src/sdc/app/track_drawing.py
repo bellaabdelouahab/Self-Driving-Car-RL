@@ -305,8 +305,22 @@ class Stroke:
 
     # --- results ---
 
-    def curve(self) -> Curve | None:
-        return smooth(self.controls, self.widths, self.closed)
+    def curve(self, mouse: tuple[float, float] | None = None) -> Curve | None:
+        """The road so far. With the mouse given, it also reaches part of the way to the next
+        control point, so on screen it grows smoothly instead of a step at a time."""
+        controls, widths = self.controls, self.widths
+        if mouse is not None and len(controls) > 1 and not self.closed and self.cursor is None:
+            (x0, y0), (x1, y1) = controls[-2:]
+            heading = math.atan2(y1 - y0, x1 - x0)
+            want = math.atan2(mouse[1] - y1, mouse[0] - x1)
+            turn = (want - heading + math.pi) % (2 * math.pi) - math.pi
+            step = min(math.dist(controls[-1], mouse) - LAZY, CONTROL)
+            if step > 0.05 and abs(turn) < math.pi / 2:
+                most = step / self.min_radius()
+                heading += min(max(turn, -most), most)
+                tip = (x1 + step * math.cos(heading), y1 + step * math.sin(heading))
+                controls, widths = [*controls, tip], [*widths, self.width]
+        return smooth(controls, widths, self.closed)
 
     def to_spec(self, track_id: str) -> TrackSpec:
         curve = self.curve()

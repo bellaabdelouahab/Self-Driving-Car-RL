@@ -8,6 +8,7 @@ Number keys 1..n open the panels too, H the help; Esc or a click outside closes 
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -111,6 +112,8 @@ class BottomMenu:
         self.open: int | None = None
         self.pressed: Widget | None = None
         self.hovered: Widget | None = None
+        self.mouse = (-1.0, -1.0)
+        self.updated = time.perf_counter()
         self.size, self.ui = (0.0, 0.0), 1.0
         self.pixel_ratio = 1.0  # framebuffer pixels per window pixel, for clipping panels
         self.keep_clear: Rect | None = None  # e.g. the HUD: a tall panel moves aside for it
@@ -202,6 +205,10 @@ class BottomMenu:
             self.panel.delete()
 
     def update(self) -> None:
+        now = time.perf_counter()
+        dt, self.updated = min(now - self.updated, 0.1), now
+        if self.panel is not None and self.panel.glide(dt):
+            self.on_mouse_motion(*self.mouse)  # something else is under the mouse now
         self._update_bar()
         if self.open is not None and (update := self.tabs[self.open].update) is not None:
             update()
@@ -247,6 +254,7 @@ class BottomMenu:
         return None
 
     def on_mouse_motion(self, x: float, y: float, *_: Any) -> bool:
+        self.mouse = (x, y)
         found = self.widget_at(x, y)
         if found is not self.hovered:
             if self.hovered is not None:
@@ -264,7 +272,6 @@ class BottomMenu:
         if panel is None or not panel.rect.contains(x, y):
             return False
         panel.scroll_at(x, y, -scroll_y * 2 * ROW * self.ui)
-        self.on_mouse_motion(x, y)  # something else is under the mouse now
         return True  # a scroll over a panel never zooms the world behind it
 
     def on_mouse_press(self, x: float, y: float, button: int, modifiers: int) -> bool:

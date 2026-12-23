@@ -27,6 +27,8 @@ ACCENT_HOVER: Color = (255, 184, 72, 255)
 ON_ACCENT: Color = (28, 22, 12, 255)  # text on the accent
 WARN: Color = (240, 120, 100, 255)
 CLEAR: Color = (0, 0, 0, 0)
+# the first one the computer has: each system's own interface font
+FONTS = ["Segoe UI", "Helvetica Neue", "Ubuntu", "Cantarell", "Noto Sans", "DejaVu Sans"]
 
 
 @dataclass
@@ -165,6 +167,7 @@ class Widget:
 
         label = CrispLabel(
             "",
+            font_name=FONTS,
             multiline=multiline,
             width=10_000 if multiline else None,
             font_size=size * self.ui,

@@ -31,6 +31,7 @@ from sdc.app.menu import BottomMenu
 from sdc.app.panels import GOALS, all_tabs, controls
 from sdc.app.playback import Playback
 from sdc.app.scene import Scene
+from sdc.app.smooth_edges import SmoothEdges
 from sdc.app.themes import DEFAULT, get_theme
 from sdc.app.track_drawing import Stroke
 from sdc.app.welcome import Welcome
@@ -77,6 +78,7 @@ class Window(pyglet.window.Window):
         theme: str = DEFAULT,
     ) -> None:
         super().__init__(1280, 860, "Self-driving cars", resizable=True)
+        self.smooth_edges = SmoothEdges()
         self.env, self.agent, self.tracks, self.human = env, agent, tracks, human
         # what the user picked
         self.driver_name = ""  # the run whose driver is at the wheel
@@ -533,6 +535,10 @@ class Window(pyglet.window.Window):
         return self.scene.since(self.before, t)
 
     def on_draw(self) -> None:
+        with self.smooth_edges.drawing(*self.get_framebuffer_size()):
+            self._draw_all()
+
+    def _draw_all(self) -> None:
         self.clear()
         if self.draw_tool.active:
             self.view = metres_to_pixels(self.camera, self.width, self.height)

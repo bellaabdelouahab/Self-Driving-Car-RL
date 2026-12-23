@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -9,6 +10,7 @@ from sdc.app.widgets import ACCENT, DIM, FACE, Rect, Widget, _fit
 
 LANE = 14  # points at the right for the bar
 BAR = 6
+GLIDE = 18.0  # how fast it glides, per second
 SHORTEST = 28  # points; a smaller handle is hard to grab
 
 
@@ -59,6 +61,7 @@ class ScrollBox(Widget):
         self.view = Rect()
         self.scroll = 0.0  # pixels the body is moved up by
         self.overflow = 0.0  # how far it can be
+        self.goal: float | None = None  # where it is gliding to
         self.grabbed = 0.0  # where on the handle the mouse holds it
         self.ratio: Callable[[], float] = lambda: 1.0
 
@@ -78,22 +81,40 @@ class ScrollBox(Widget):
         self.body.place(x, y + h - need + self.scroll, width, need, ui)
         super().place(x, y, w, h, ui)
 
-    def scroll_by(self, pixels: float) -> bool:
-        """True if it moved: at its end, whatever is around it can scroll instead."""
-        before = self.scroll
-        self.scroll += pixels
+    def scroll_to(self, where: float) -> None:
+        self.goal, self.scroll = None, where
         r = self.rect
         self.place(r.x, r.y, r.w, r.h, self.ui)
-        return abs(self.scroll - before) > 0.5
+
+    def glide_by(self, pixels: float) -> bool:
+        """Set off that way. False at its end: whatever is around it can scroll instead."""
+        now = self.scroll if self.goal is None else self.goal
+        goal = min(max(now + pixels, 0.0), self.overflow)
+        if abs(goal - now) < 0.5:
+            return False
+        self.goal = goal
+        return True
+
+    def glide(self, dt: float) -> bool:
+        """A bit further on the way, called every frame. True if it moved."""
+        if self.goal is None:
+            return False
+        goal, left = self.goal, self.goal - self.scroll
+        if abs(left) < 0.5:
+            self.scroll_to(goal)
+        else:
+            self.scroll_to(self.scroll + left * (1 - math.exp(-GLIDE * dt)))
+            self.goal = goal
+        return True
 
     def reveal(self, child: Widget) -> None:
         """Scroll just far enough to show all of `child`."""
         c, v = child.rect, self.view
         above, below = c.y + c.h - (v.y + v.h), v.y - c.y
         if above > 0:
-            self.scroll_by(-above)
+            self.scroll_to(self.scroll - above)
         elif below > 0:
-            self.scroll_by(below)
+            self.scroll_to(self.scroll + below)
 
     # --- the bar ---
 
@@ -121,7 +142,7 @@ class ScrollBox(Widget):
         free = r.h - h
         if free > 0:
             share = 1 - (y - self.grabbed - r.y) / free
-            self.scroll_by(share * self.overflow - self.scroll)
+            self.scroll_to(share * self.overflow)
 
     # --- drawing ---
 

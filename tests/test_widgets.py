@@ -268,11 +268,17 @@ def test_a_panel_too_tall_for_the_window_scrolls():
     assert menu.widget_at(last.x + 1, last.y + 1) is None  # out of sight: not clickable
     x, y = panel.rect.x + 5, panel.rect.y + 5
     assert menu.on_mouse_scroll(x, y, 0, -100)  # far down: stops at the end
+    settle(menu)
     assert panel.box.scroll == panel.box.overflow
     last = buttons[-1].rect
     assert panel.box.view.contains(last.x + 1, last.y + 1)
     assert menu.widget_at(last.x + 1, last.y + 1) is buttons[-1]
     assert not menu.on_mouse_scroll(790, 390, 0, 1)  # outside the panel: the camera zooms
+
+
+def settle(menu):
+    while menu.panel.glide(0.05):
+        pass
 
 
 def scrolling_menu(tall=100):
@@ -303,8 +309,11 @@ def test_the_wheel_scrolls_the_list_first_and_then_the_panel():
     menu, inner, _ = scrolling_menu()
     x, y = inner.rect.x + 5, inner.rect.y + 5
     menu.on_mouse_scroll(x, y, 0, -100)
+    assert inner.scroll == 0  # it glides there
+    settle(menu)
     assert inner.scroll == inner.overflow and menu.panel.box.scroll == 0
     menu.on_mouse_scroll(x, y, 0, -1)
+    settle(menu)
     assert menu.panel.box.scroll > 0
 
 
