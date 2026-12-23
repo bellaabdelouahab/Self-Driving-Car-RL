@@ -139,7 +139,25 @@ The same recipe, with points for sliding in corners, made the **drifter**.
 
 **What I learned:** before training, check that driving well pays more than giving up.
 
-## 9. Where it is now
+## 9. Slippery roads
+
+Quick still crashed when the road got slippery. I thought it misjudged its grip, so I told it the true
+grip, and it crashed about as often. Telling it the road was worse than it was made it slower, and it
+crashed more. In most crashes the car was already sliding, and it had hardly practised that. So I gave
+it more practice on slippery roads and changed nothing else.
+
+| Crashes a minute, random tracks / sharp tracks | The first quick | Quick now |
+|---|---|---|
+| Normal grip | 0.01 / 0 | 0 / 0 |
+| 70% grip | 0.14 / 0.17 | 0.01 / 0.02 |
+| 50% grip | 1.83 / 0.90 | 0.24 / 0.13 |
+
+It costs 1 to 4% of its speed on normal roads. It also feels its grip better: at 50% it feels 53%, where
+the first one felt 63%. With its memory frozen it crashes 7 times a minute there.
+
+**What I learned:** test the obvious explanation before training for it. Mine was wrong.
+
+## 10. Where it is now
 
 - Six drivers to watch, each with its own character: racer, quick, drifter, all-rounder, adaptive, steady.
 - One command to install, one to run, and a window where you pick a driver, a car and a track, then watch, drive or train.

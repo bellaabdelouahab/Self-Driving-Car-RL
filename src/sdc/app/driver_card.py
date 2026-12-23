@@ -41,7 +41,7 @@ class About:
 # speed on smooth tracks, crashes on sharp ones, and crashes on both at 70% grip
 BUILTIN = {
     "racer": About("The fastest, on smooth tracks and good tyres", (5, 3, 1)),
-    "quick": About("Fast and safe on any track. The best all round", (4, 5, 4)),
+    "quick": About("Fast and safe on any track. The best all round", (4, 5, 5)),
     "drifter": About("Slides through the corners. For the show", (3, 5, 2)),
     "all-rounder": About("Copes when the car is damaged or changed", (4, 2, 2)),
     "adaptive": About("Feels its grip and slows down when it drops", (4, 1, 3)),

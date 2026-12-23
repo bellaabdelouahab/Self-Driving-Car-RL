@@ -1,3 +1,4 @@
+import hashlib
 import json
 import zipfile
 
@@ -156,6 +157,20 @@ def test_evaluation_drives_can_outlast_training_episodes(tmp_path, monkeypatch):
         TrainSettings(eval_seconds=0.0).validate()
 
 
+def test_an_old_built_in_driver_is_replaced_but_your_own_run_is_not(tmp_path, monkeypatch):
+    install_builtin(tmp_path)
+    driver = tmp_path / "quick" / "best.keras"
+    shipped = driver.read_bytes()
+    driver.write_bytes(b"an older one")
+    assert install_builtin(tmp_path) == []  # changed by someone: not ours to touch
+    old = hashlib.sha256(b"an older one").hexdigest()
+    monkeypatch.setattr("sdc.training.library.REPLACED", {old})
+    (tmp_path / "quick" / "train.csv").write_text("")
+    assert install_builtin(tmp_path) == []  # trained here
+    (tmp_path / "quick" / "train.csv").unlink()
+    assert install_builtin(tmp_path) == ["quick"] and driver.read_bytes() == shipped
+
+
 @pytest.mark.parametrize(
     "name, laps",
     [
@@ -163,7 +178,7 @@ def test_evaluation_drives_can_outlast_training_episodes(tmp_path, monkeypatch):
         ("all-rounder", 6.5),
         ("steady", 5.5),
         ("adaptive", 6.5),
-        ("quick", 7),
+        ("quick", 6.5),
         ("drifter", 6),
     ],
 )
