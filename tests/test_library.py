@@ -156,7 +156,9 @@ def test_evaluation_drives_can_outlast_training_episodes(tmp_path, monkeypatch):
         TrainSettings(eval_seconds=0.0).validate()
 
 
-@pytest.mark.parametrize("name, laps", [("racer", 8), ("all-rounder", 6.5), ("steady", 5.5), ("adaptive", 6.5)])
+@pytest.mark.parametrize(
+    "name, laps", [("racer", 8), ("all-rounder", 6.5), ("steady", 5.5), ("adaptive", 6.5)]
+)
 def test_the_builtin_drivers_install_once_and_drive(tmp_path, name, laps):
     from sdc.drivers.load import load_player
     from sdc.simulator.car import Car
