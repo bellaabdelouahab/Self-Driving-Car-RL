@@ -110,8 +110,8 @@ time I tested the part:
 | Real grip | What it feels | Crashes a minute | The same driver, memory frozen |
 |---|---|---|---|
 | 100% | 102% | 0 | 0 |
-| 70% | 76% | 0.09 | 9.5 |
-| 60% | 68% | 1.4 | 13.9 |
+| 70% | 74% | 0 | 8.1 |
+| 60% | 65% | 1.2 | 12.0 |
 
 Nobody tells it the grip. It feels the tyres let go, and slows down.
 
@@ -123,6 +123,6 @@ Nobody tells it the grip. It feels the tyres let go, and slows down.
 
 **Not solved yet**
 
-- **Never crashing.** Adaptive had no crash in 256 minutes at full grip and 12 at 70%, but below 60% it still feels too much grip and goes too fast.
+- **Never crashing.** In a longer test adaptive crashed once in 256 minutes at full grip and twice at 70%. At 60% it crashes about every other minute, and at 50% several times a minute.
 - **Obstacles.** A driver that never saw one crashes nearly every time. Training with them helped, but it still crashes in about half its drives.
 - **A real car.** The simulator was built with one in mind. That is the last chapter.

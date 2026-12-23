@@ -129,11 +129,11 @@ Following the centre line with every corner at the limit of grip gives about 8.2
 
 | Laps per minute (crashes per car per minute) | racer | all-rounder | adaptive |
 |---|---|---|---|
-| The car as built | **4.16** (0) | 3.87 (0) | 3.78 (0.08) |
-| Steering pulls right | 3.65 (3.0) | **3.89** (0.02) | 3.57 (0.7) |
-| Tyre grip 70% | 2.32 (19) | 3.35 (2.3) | 3.22 (**0.8**) |
+| The car as built | **4.16** (0) | 3.87 (0) | 3.77 (0) |
+| Steering pulls right | 3.65 (3.0) | **3.89** (0.02) | 3.74 (**0**) |
+| Tyre grip 70% | 2.32 (19) | **3.35** (2.3) | 3.27 (**0.02**) |
 
-Try it: pick adaptive in the Driver menu, lower the tyre grip in the Car menu, and watch the grip it feels follow. Without its memory it crashes about 9 times a minute at 70% grip.
+Try it: pick adaptive in the Driver menu, lower the tyre grip in the Car menu, and watch the grip it feels follow. With its memory frozen it crashes about 8 times a minute at 70% grip. Below 70% it still crashes: every other minute at 60%, more at 50%.
 
 ## Commands
 
