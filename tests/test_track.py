@@ -3,10 +3,10 @@ import math
 import numpy as np
 import pytest
 
-from sdc import geometry as geo
 from sdc.settings import SettingsError
-from sdc.sim.track import Track, TrackSpec, find_problems
-from sdc.sim.track_gen import TrackGenSettings, TrackPool, generate
+from sdc.simulator import geometry as geo
+from sdc.simulator.random_tracks import TrackGenSettings, TrackPool, generate
+from sdc.simulator.track import Track, TrackSpec, find_problems
 
 
 def ring_spec(radius=10.0, width=2.0, closed=True, **kw) -> TrackSpec:
@@ -212,7 +212,7 @@ def test_pool_builds_and_samples():
 
 
 def test_compiled_lookup_matches_distance():
-    from sdc.sim.field import sdf_at
+    from sdc.simulator.distance_field import sdf_at
 
     track = Track(generate(np.random.default_rng(5)))
     rng = np.random.default_rng(0)

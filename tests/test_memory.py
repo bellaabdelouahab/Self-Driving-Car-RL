@@ -8,8 +8,8 @@ import pytest
 jax = pytest.importorskip("jax")
 jnp = pytest.importorskip("jax.numpy")
 
-from sdc.agents.memory import MemorySettings, Remembering, memory_path  # noqa: E402
-from sdc.jax.agents import memory as mem  # noqa: E402
+from sdc.drivers.memory import MemorySettings, Remembering, memory_path  # noqa: E402
+from sdc.gpu import memory as mem  # noqa: E402
 
 FEELS = slice(2, 6)
 
@@ -81,14 +81,14 @@ def test_the_driver_gets_the_guesses_and_forgets_on_request():
 
 
 def test_trains_a_driver_with_memory_the_app_can_drive(tmp_path) -> None:
-    from sdc.agents.policy import load_player
-    from sdc.jax.training.trainer import JaxTrainer
-    from sdc.sim.car import Car
-    from sdc.sim.env import BatchedEnv
-    from sdc.sim.track_gen import TrackPool
+    from sdc.drivers.load import load_player
+    from sdc.gpu.trainer import JaxTrainer
+    from sdc.simulator.car import Car
+    from sdc.simulator.env import BatchedEnv
+    from sdc.simulator.random_tracks import TrackPool
     from sdc.training.trainer import TrainSettings
 
-    with open("experiments/jax/drift_gpu.json") as f:
+    with open("experiments/drift.json") as f:
         s = TrainSettings.from_dict(json.load(f))
     s = s.replace(
         transitions=3_000,

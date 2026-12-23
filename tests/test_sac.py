@@ -1,12 +1,12 @@
 import numpy as np
 import pytest
 
-from sdc.agents.base import Transitions
-from sdc.agents.policy import load_player
-from sdc.agents.sac import SAC, SACSettings, from_env, to_env
+from sdc.drivers.base import Transitions
+from sdc.drivers.load import load_player
+from sdc.drivers.sac import SAC, SACSettings, from_env, to_env
 from sdc.settings import SettingsError
-from sdc.sim import rewards
-from sdc.sim.env import DISCRETE_ACTIONS, EnvSettings
+from sdc.simulator import rewards
+from sdc.simulator.env import DISCRETE_ACTIONS, EnvSettings
 from sdc.training.trainer import Trainer, TrainSettings
 
 K = len(rewards.TERMS)  # reward weights sit at the end of the context

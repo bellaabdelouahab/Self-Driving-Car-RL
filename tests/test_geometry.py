@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from sdc import geometry as g
+from sdc.simulator import geometry as g
 
 
 def circle(radius: float, n: int, ccw: bool = True) -> np.ndarray:

@@ -6,9 +6,9 @@ import pytest
 from PIL import Image, ImageDraw
 from scipy.spatial import ConvexHull
 
-from sdc import geometry as geo
 from sdc.settings import SettingsError
-from sdc.sim.car import MASS_PER_AREA, Car, CarProfile, footprint_from_image
+from sdc.simulator import geometry as geo
+from sdc.simulator.car import MASS_PER_AREA, Car, CarProfile, footprint_from_image
 
 
 def test_builtin_car_outline_follows_the_image():

@@ -5,15 +5,15 @@ import pytest
 from gymnasium.utils.env_checker import check_env
 
 from sdc.settings import SettingsError
-from sdc.sim import rewards
-from sdc.sim.adapters import GymEnv
-from sdc.sim.car import Car
-from sdc.sim.env import DISCRETE_ACTIONS, BatchedEnv, End, EnvSettings
-from sdc.sim.lidar import Lidar, LidarSettings, beam_angles
-from sdc.sim.physics import CarState, rear_slip_angle
-from sdc.sim.rewards import DriftSettings, RewardWeights
-from sdc.sim.track import Track, TrackSpec
-from sdc.sim.track_gen import TrackPool
+from sdc.simulator import rewards
+from sdc.simulator.car import Car
+from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv, End, EnvSettings
+from sdc.simulator.gym_env import GymEnv
+from sdc.simulator.lidar import Lidar, LidarSettings, beam_angles
+from sdc.simulator.physics import CarState, rear_slip_angle
+from sdc.simulator.random_tracks import TrackPool
+from sdc.simulator.rewards import DriftSettings, RewardWeights
+from sdc.simulator.track import Track, TrackSpec
 
 
 @pytest.fixture(scope="module")
@@ -270,7 +270,7 @@ def test_gym_env_needs_one_car(car, ring):
 
 def test_sb3_vec_env_reports_terminal_observations(car, ring):
     pytest.importorskip("stable_baselines3")
-    from sdc.sim.adapters import make_sb3_vec_env
+    from sdc.simulator.gym_env import make_sb3_vec_env
 
     venv = make_sb3_vec_env(make(car, ring, random_start=False, both_directions=False))
     obs = venv.reset()
@@ -316,7 +316,7 @@ def test_drift_mode_pays_for_a_slide(car, ring):
 
 
 def test_a_patch_makes_a_drifting_car_slide():
-    from sdc.sim.surface import SurfaceSettings
+    from sdc.simulator.slippery_patches import SurfaceSettings
 
     track = TrackPool(1, seed=3).tracks[0]
     slides = []

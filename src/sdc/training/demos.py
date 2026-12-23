@@ -1,4 +1,4 @@
-"""Recording human drives as demonstrations (design 9.8).
+"""Recording human drives as demonstrations.
 
 Drive mode records car 1's steps as transitions: observation, context, the discrete action
 nearest to what the keys did, reward terms and what came next. A run lists demos by name in
@@ -13,10 +13,10 @@ from typing import Any
 
 import numpy as np
 
-from sdc.agents.base import Transitions
+from sdc.drivers.base import Transitions
 from sdc.paths import data_dir
 from sdc.settings import SettingsError
-from sdc.sim.env import DISCRETE_ACTIONS, Step
+from sdc.simulator.env import DISCRETE_ACTIONS, Step
 
 FIELDS = ("obs", "context", "action", "terms", "next_obs", "terminated")
 

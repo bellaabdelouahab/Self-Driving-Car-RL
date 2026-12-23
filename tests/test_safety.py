@@ -4,13 +4,13 @@ import numpy as np
 import pytest
 
 from sdc.settings import SettingsError
-from sdc.sim.car import Car
-from sdc.sim.env import BatchedEnv, EnvSettings
-from sdc.sim.lidar import LidarSettings
-from sdc.sim.obstacles import ObstacleSettings, lay_obstacles
-from sdc.sim.safety import SafetySettings, clearance, guard
-from sdc.sim.track import Track, TrackSpec
-from sdc.sim.track_gen import TrackPool
+from sdc.simulator.car import Car
+from sdc.simulator.env import BatchedEnv, EnvSettings
+from sdc.simulator.lidar import LidarSettings
+from sdc.simulator.obstacles import ObstacleSettings, lay_obstacles
+from sdc.simulator.random_tracks import TrackPool
+from sdc.simulator.safety_brake import SafetySettings, clearance, guard
+from sdc.simulator.track import Track, TrackSpec
 
 LANE = Track(
     TrackSpec(
@@ -125,7 +125,7 @@ def test_the_guard_brakes_as_hard_as_the_stop_needs():
 
 
 def test_a_shielded_run_trains_and_resumes(tmp_path):
-    from sdc.agents.sac import SACSettings
+    from sdc.drivers.sac import SACSettings
     from sdc.training.trainer import Trainer, TrainSettings
 
     settings = TrainSettings(

@@ -1,11 +1,11 @@
 import numpy as np
 import pytest
 
-from sdc.agents.base import Transitions, relabel
-from sdc.agents.ddqn import DDQN, DDQNSettings, NStep, Replay
+from sdc.drivers.base import Transitions, relabel
+from sdc.drivers.ddqn import DDQN, DDQNSettings, NStep, Replay
 from sdc.settings import SettingsError
-from sdc.sim import rewards
-from sdc.sim.env import EnvSettings
+from sdc.simulator import rewards
+from sdc.simulator.env import EnvSettings
 from sdc.training.trainer import Trainer, TrainSettings
 
 K = len(rewards.TERMS)  # reward weights sit at the end of the context

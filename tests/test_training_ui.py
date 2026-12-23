@@ -3,12 +3,12 @@ import time
 import numpy as np
 import pytest
 
-from sdc.sim.car import Car
-from sdc.sim.env import BatchedEnv, EnvSettings
-from sdc.sim.track_gen import TrackPool
+from sdc.app.live_training import LocalTraining
+from sdc.app.scene import Scene
+from sdc.simulator.car import Car
+from sdc.simulator.env import BatchedEnv, EnvSettings
+from sdc.simulator.random_tracks import TrackPool
 from sdc.training.trainer import Throttle, Trainer
-from sdc.ui.scene import Scene
-from sdc.ui.training import LocalTraining
 from test_ddqn import tiny_run
 
 

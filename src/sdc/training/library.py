@@ -1,4 +1,4 @@
-"""The episode library (design section 11): what each evaluation drove, and the runs on disk.
+"""The episode library: what each evaluation drove, and the runs on disk.
 
 Every evaluation saves its episodes to `episodes/<transitions>.npz` in the run folder: the
 track, and per step each car's state, controls and laps so far. States are stored, not just
@@ -19,8 +19,8 @@ from typing import Any
 import numpy as np
 
 from sdc.settings import SettingsError
-from sdc.sim.env import BatchedEnv
-from sdc.sim.track import Track, TrackSpec
+from sdc.simulator.env import BatchedEnv
+from sdc.simulator.track import Track, TrackSpec
 
 # per step and car; laps is progress so far over the track length
 # trained drivers that ship with the package, so there's something to watch from the start

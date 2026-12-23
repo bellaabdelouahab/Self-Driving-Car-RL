@@ -1,12 +1,12 @@
 import numpy as np
 import pytest
 
-from sdc.agents.sac import SACSettings
+from sdc.drivers.sac import SACSettings
 from sdc.settings import SettingsError
-from sdc.sim.car import Car
-from sdc.sim.env import REF_MASS, BatchedEnv, EnvSettings, RandomiseSettings
-from sdc.sim.physics import CarState, Controls, drift_params, step_drift
-from sdc.sim.track_gen import TrackPool
+from sdc.simulator.car import Car
+from sdc.simulator.env import REF_MASS, BatchedEnv, EnvSettings, RandomiseSettings
+from sdc.simulator.physics import CarState, Controls, drift_params, step_drift
+from sdc.simulator.random_tracks import TrackPool
 from sdc.training.trainer import Trainer, TrainSettings
 
 TRACK = TrackPool(1, seed=3).tracks[0]
@@ -122,7 +122,7 @@ def test_noise_per_car():
 
 
 def test_a_sweeping_lidar_sees_each_beam_from_where_the_car_was():
-    from sdc.sim.lidar import Lidar, LidarSettings
+    from sdc.simulator.lidar import Lidar, LidarSettings
 
     e = env(cars=1)
     e.reset()
