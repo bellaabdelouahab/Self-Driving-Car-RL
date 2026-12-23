@@ -42,8 +42,9 @@ def track_tab(w: Window) -> Tab:
         (update_draw if now_drawing else update_pick)()
 
     def picked() -> str:
-        number = f"{w.track_index + 1} of {len(w.tracks)}"
-        return number + ["", ", cones", ", people"][obstacle_index(w)]
+        track = w.scene.track
+        name = f"{track.length:.0f} m {'loop' if track.closed else 'road'}"
+        return name + ["", ", cones", ", people"][obstacle_index(w)]
 
     about = "come back to the start to close it"  # the longest line it shows
     return Tab("Track", Column(switch), update, "The track", about, icon="tracks", picked=picked)

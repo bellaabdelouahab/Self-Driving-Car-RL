@@ -433,6 +433,7 @@ class TabButton(FlatButton):
     ) -> None:
         super().__init__(text, on_click, icon=icon)
         self.current = False  # what the user is doing now, open or not
+        self.compact = False  # just the icon, when the bar is short of room
 
     def _content_width(self, ui: float) -> float:
         width = self.ICON * ui if self.icon else 0.0
@@ -496,6 +497,8 @@ class PickButton(TabButton):
         return True
 
     def _content_width(self, ui: float) -> float:
+        if self.compact:
+            return self.ICON * ui
         name = text_width(self.name.upper(), ui, FONT * 0.75, True)
         value = text_width(self.text, ui, FONT * 1.05, True)
         return self.ICON * ui + PAD * ui + max(name, value)
@@ -505,6 +508,7 @@ class PickButton(TabButton):
         if not self.built:
             return
         _, value, name, _ = self.shapes
+        value.visible = name.visible = not self.compact
         x, middle, ui = value.x, self.rect.y + self.rect.h / 2, self.ui
         value.font_size, value.color = FONT * 1.05 * ui, TEXT
         value.position = (x, middle - 0.3 * ROW * ui, 0)

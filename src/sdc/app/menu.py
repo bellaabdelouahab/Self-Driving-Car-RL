@@ -1,5 +1,6 @@
 """The bar along the bottom. From left to right it reads like a sentence: this driver, in this
-car, on this track: watch it, drive yourself, or train a new one.
+car, on this track: watch it, drive yourself, or train a new one. At the right end are pause,
+speed and view, which work at once, whatever panel is open.
 
 Each button opens its panel above the bar, one at a time. The first three show what is picked.
 Number keys 1..n open the panels too, H the help; Esc or a click outside closes the open one.
@@ -34,8 +35,20 @@ class Tab:
     current: Callable[[], bool] | None = None  # whether this is what we're doing now
 
 
+@dataclass
+class Control:
+    """A button in the bar that does something at once, and shows how things are now."""
+
+    name: str
+    value: Callable[[], str]
+    on_click: Callable[[], None]
+    icon: Callable[[], str]
+    lit: Callable[[], bool] = lambda: False
+
+
 class Bar(Widget):
-    """The tabs: modes packed from the left, the rest from the right."""
+    """The tabs: modes packed from the left, the rest from the right. When they don't fit,
+    the ones on the right lose their words, then what is picked on the left."""
 
     def __init__(self, buttons: Sequence[TabButton], right: Sequence[bool]) -> None:
         super().__init__()
@@ -50,6 +63,13 @@ class Bar(Widget):
 
     def place(self, x: float, y: float, w: float, h: float, ui: float) -> None:
         super().place(x, y, w, h, ui)
+        for button in self.buttons:
+            button.compact = False
+        for side in (True, False):
+            if self.measure(ui)[0] + 2 * APART * ui > w:
+                for button, on_right in zip(self.buttons, self.right, strict=True):
+                    if on_right == side and isinstance(button, PickButton):
+                        button.compact = True
         left, right = x, x + w
         was_pick = False
         for button, on_right in zip(self.buttons, self.right, strict=True):
@@ -75,10 +95,15 @@ class Bar(Widget):
 
 
 class BottomMenu:
-    def __init__(self, tabs: list[Tab]) -> None:
-        self.tabs = tabs
+    def __init__(self, tabs: list[Tab], controls: Sequence[Control] = ()) -> None:
+        self.tabs, self.controls = tabs, list(controls)
         self.buttons = [self._button(i, t) for i, t in enumerate(tabs)]
-        self.strip = Bar(self.buttons, [t.right for t in tabs])
+        self.control_buttons = [PickButton(c.name, c.on_click, c.icon()) for c in self.controls]
+        for control, button in zip(self.controls, self.control_buttons, strict=True):
+            button.set_value(control.value())
+        on_right = [t.right for t in tabs] + [True] * len(self.controls)
+        # the bar fills its right end inwards, so the last control goes in first
+        self.strip = Bar([*self.buttons, *reversed(self.control_buttons)], on_right)
         self.bar = Box(self.strip)
         self.panels = [
             Panel(t.title or t.name, t.body, on_close=self.close, subtitle=t.about) for t in tabs
@@ -189,9 +214,15 @@ class BottomMenu:
             if tab.current is not None and button.current != tab.current():
                 button.current = tab.current()
                 button.refresh()
+        for control, button in zip(self.controls, self.control_buttons, strict=True):
+            now = (control.value(), control.icon(), control.lit())
+            if now != (button.text, button.icon, button.current):
+                moved |= button.set_value(now[0])
+                _, button.icon, button.current = now
+                button.refresh()
         if moved and self.bar.built:  # a longer name moves the buttons after it
             self.layout(*self.size, self.ui)
-            for button in self.buttons:
+            for button in self.strip.buttons:
                 button.refresh()
 
     # --- input layer ---

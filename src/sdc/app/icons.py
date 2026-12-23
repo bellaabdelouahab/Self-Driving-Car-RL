@@ -14,6 +14,10 @@ KINDS = (
     "tracks",
     "car",
     "settings",
+    "pause",
+    "play",
+    "speed",
+    "view",
     "help",
     "close",
     "left",
@@ -98,6 +102,18 @@ def draw(
         glass = shapes.Rectangle(cx - 0.16 * s, cy + 0.08 * s, 0.32 * s, 0.16 * s, **kw)
         glass.color = (30, 32, 38, color[3])
         out.append(glass)
+    elif kind == "pause":
+        for dx in (-0.32, 0.1):
+            out.append(shapes.Rectangle(cx + dx * s, cy - 0.38 * s, 0.22 * s, 0.76 * s, **kw))
+    elif kind in ("play", "speed"):  # one triangle, or two for faster
+        wide = 0.7 if kind == "play" else 0.44
+        for x in (cx - 0.3 * s,) if kind == "play" else (cx - 0.46 * s, cx):
+            tip = (x + wide * s, cy)
+            out.append(shapes.Triangle(x, cy - 0.38 * s, x, cy + 0.38 * s, *tip, **kw))
+    elif kind == "view":  # an eye
+        out.append(shapes.Ellipse(cx, cy, 0.5 * s, 0.3 * s, **kw))
+        out.append(shapes.Circle(cx, cy, 0.17 * s, **{**kw, "color": (30, 32, 38, color[3])}))
+        out.append(shapes.Circle(cx, cy, 0.08 * s, **kw))
     elif kind == "close":  # a cross
         a = 0.3 * s
         out.append(shapes.Line(cx - a, cy - a, cx + a, cy + a, thickness=0.12 * s, **kw))

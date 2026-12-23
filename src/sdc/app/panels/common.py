@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sdc.app.layout import Collapsible, Column, Row
-from sdc.app.widgets import DIM, Choice, Label, Toggle
+from sdc.app.layout import Collapsible, Column
+from sdc.app.menu import Control
+from sdc.app.widgets import DIM, Label, Toggle
 
 if TYPE_CHECKING:
     from sdc.app.window import Window
 
-CAMERAS = ["Whole track", "Follow", "Behind the car"]
+CAMERAS = ["Whole track", "Follow car", "Behind car"]
 SPEEDS = (1, 4, 0)  # 0 = as fast as it goes
 SPEED_NAMES = ["1x", "4x", "max"]
 
@@ -32,24 +33,34 @@ def more(w: Window, body: Column) -> Collapsible:
     return Collapsible("More options", body, w.menu_changed)
 
 
-def camera_choice(w: Window) -> Choice:
-    def pick(i: int) -> None:
-        if i == 0:
-            w.chase(False)
-            w.follow(False)
-            w.fit()
-        elif i == 1:
-            w.follow(True)
-        else:
-            w.chase(True)
+def controls(w: Window) -> list[Control]:
+    """What you reach for whatever you're doing, so it stays in the bar."""
 
-    return Choice(CAMERAS, camera_index(w), pick)
+    def next_speed() -> None:
+        w.set_speed(SPEEDS[(SPEEDS.index(w.speed) + 1) % len(SPEEDS)])
+
+    def next_camera() -> None:
+        now = camera_index(w)
+        if now == 0:
+            w.follow(True)
+        elif now == 1:
+            w.chase(True)
+        else:
+            w.chase(False)
+            w.fit()
+
+    return [
+        Control(
+            "Time",
+            lambda: "Paused" if w.paused else "Pause",
+            lambda: w.set_paused(not w.paused),
+            lambda: "play" if w.paused else "pause",
+            lit=lambda: w.paused,
+        ),
+        Control("Speed", lambda: SPEED_NAMES[SPEEDS.index(w.speed)], next_speed, lambda: "speed"),
+        Control("View", lambda: CAMERAS[camera_index(w)], next_camera, lambda: "view"),
+    ]
 
 
 def camera_index(w: Window) -> int:
     return 2 if w.camera.chasing else 1 if w.camera.following else 0
-
-
-def speed_choice(w: Window) -> tuple[Row, Choice]:
-    speed = Choice(SPEED_NAMES, SPEEDS.index(w.speed), lambda i: w.set_speed(SPEEDS[i]))
-    return Row(Label("Speed", DIM), speed), speed

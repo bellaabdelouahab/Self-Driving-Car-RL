@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from sdc.app.driver_card import title
 from sdc.app.widgets import (
     ACCENT,
     DIM,
@@ -245,7 +246,7 @@ def hud_info(w: Window) -> HudInfo:
     if w.playback is not None:
         p = w.playback
         now, timing = p.t * dt, ("replay", p.run.name, p.transitions, p.track)
-        role, detail = "Replay", ", ".join(filter(None, [p.run.name, copies]))
+        role, detail = "Replay", ", ".join(filter(None, [title(p.run.name), copies]))
         track = f"a test drive, track {p.track + 1} of {len(p.episodes)}"
     elif w.training is not None:
         now, timing = 0.0, None
@@ -254,7 +255,7 @@ def hud_info(w: Window) -> HudInfo:
     elif w.human and i == 0:
         role, detail = "You", "car 1, arrows and Space"
     elif w.agent is not None:
-        role, detail = "AI driver", ", ".join(filter(None, [w.driver_name, copies]))
+        role, detail = "AI driver", ", ".join(filter(None, [title(w.driver_name), copies]))
     else:
         role, detail = "No driver yet", copies
     w.lap_timer.update(sc.laps, now, timing)

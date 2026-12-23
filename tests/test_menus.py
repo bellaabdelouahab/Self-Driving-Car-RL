@@ -4,12 +4,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from sdc.app.driver_card import RATINGS
 from sdc.app.layout import Column
-from sdc.app.menu import BottomMenu, Tab
-from sdc.app.panels.driver import DriverList, laps_per_minute
+from sdc.app.menu import BottomMenu, Control, Tab
+from sdc.app.panels.driver import DriverList
 from sdc.app.panels.train import GOALS
 from sdc.app.widgets import Button, PickButton
-from sdc.training.library import install_builtin, list_runs
+from sdc.training.library import install_builtin
 
 
 @pytest.fixture
@@ -59,7 +60,7 @@ def test_the_driver_list_marks_and_picks(runs_folder):
     assert sorted(names) == ["adaptive", "all-rounder", "drifter", "quick", "racer", "steady"]
     drivers.mark()
     active = [b.text for b in drivers.items if isinstance(b, Button) and b.active]
-    assert active == ["racer"]
+    assert active == ["Racer"]
     drivers.items[names.index("steady")].press(0, 0)
     assert [r.name for r in w.picked] == ["steady"]
 
@@ -71,9 +72,47 @@ def test_a_new_driver_joins_the_list(runs_folder):
     assert drivers.look() and "mine" in [r.name for r in drivers.runs]
 
 
-def test_scores_compare_whatever_the_length_of_the_exams(runs_folder):
-    scores = {r.name: float(laps_per_minute(r).split()[0]) for r in list_runs(runs_folder)}
-    assert scores["steady"] < scores["all-rounder"] < scores["racer"] < 5
+def test_every_built_in_driver_says_what_it_is_good_at(runs_folder):
+    cards = DriverList(window()).items
+    assert [c.text for c in cards][:2] == ["Quick", "Racer"]  # the best all round comes first
+    assert all(c.about.ratings and len(c.about.ratings) == len(RATINGS) for c in cards)
+
+
+def test_your_own_driver_says_how_its_tests_went(runs_folder):
+    (runs_folder / "steady").rename(runs_folder / "track_b")
+    card = DriverList(window()).items[-1]
+    assert card.text == "Track b" and card.about.ratings is None
+    assert "crashed in" in card.about.line
+
+
+def test_pause_speed_and_view_work_from_the_bar_with_any_panel_open():
+    paused = {"on": False}
+
+    def click():
+        paused["on"] = not paused["on"]
+
+    pause = Control("Time", lambda: "Paused" if paused["on"] else "Pause", click, lambda: "pause")
+    menu = BottomMenu([Tab("Watch", Column()), Tab("Help", Column(), right=True)], [pause])
+    menu.layout(1280, 860, 1.0)
+    menu.show("Watch")
+    button = menu.control_buttons[0]
+    menu.on_mouse_press(button.rect.x + 5, button.rect.y + 5, 1, 0)
+    menu.update()
+    assert button.text == "Paused" and menu.open == 0
+
+
+def test_a_narrow_window_drops_words_so_the_bar_never_overlaps():
+    speed = Control("Speed", lambda: "as fast as it goes", lambda: None, lambda: "speed")
+    driver = Tab("Driver", Column(), picked=lambda: "a driver with a long name")
+    menu = BottomMenu([driver, Tab("Watch", Column()), Tab("Drive", Column())], [speed])
+    menu.layout(1280, 860, 1.0)
+    full = menu.strip.measure(1.0)[0]
+    assert not menu.control_buttons[0].compact
+    for width, driver_compact in ((full, False), (full * 0.6, True)):
+        menu.layout(width, 860, 1.0)
+        start, end = menu.strip.gap()
+        assert menu.control_buttons[0].compact and start <= end
+        assert menu.buttons[0].compact == driver_compact
 
 
 def test_the_goals_are_valid():
