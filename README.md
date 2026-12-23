@@ -141,12 +141,12 @@ On sharp corners, the kind you get by drawing a square or a triangle, at normal 
 
 | Drawn sharp tracks | racer | all-rounder | adaptive | quick | drifter |
 |---|---|---|---|---|---|
-| Speed, m/s | **4.46** | 4.32 | 3.97 | 4.35 | 3.64 |
+| Speed, m/s | **4.46** | 4.32 | 3.97 | 4.30 | 3.64 |
 | Crashes per minute | 0.83 | 1.21 | 2.07 | **0** | **0** |
 
 ![The drifter on three sharp tracks, orange where it slides](docs/media/drifter.gif)
 
-Quick crashes about once every six minutes at 70% grip, and about once a minute or more at 50%.
+On slippery roads quick slows down. At 70% grip it crashes about once an hour, at 50% about once every five minutes.
 
 ## Commands
 

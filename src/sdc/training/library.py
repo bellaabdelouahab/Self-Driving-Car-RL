@@ -8,6 +8,7 @@ actions, so a replay never depends on the simulator staying exactly the same.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import shutil
 import zipfile
@@ -25,6 +26,10 @@ from sdc.simulator.track import Track, TrackSpec
 # per step and car; laps is progress so far over the track length
 # trained drivers that ship with the package, so there's something to watch from the start
 BUILTIN_DRIVERS = Path(str(files("sdc") / "assets" / "drivers"))
+# best.keras of built-in drivers that a better one took the place of
+REPLACED = {
+    "5d6a14681b848d2ef07e33c543393c39b0b5e7606b3287caca0dfa8b35b97ba7",  # the first quick
+}
 FIELDS = ("x", "y", "yaw", "vx", "vy", "yaw_rate", "steer", "controls", "laps")
 
 
@@ -185,12 +190,24 @@ def read_run(folder: Path) -> RunInfo:
     )
 
 
+def _is_replaced(copy: Path) -> bool:
+    """Whether this is a copy of a built-in driver we no longer ship, as we left it."""
+    driver = copy / "best.keras"
+    if (copy / "train.csv").exists() or not driver.exists():  # training writes train.csv
+        return False
+    return hashlib.sha256(driver.read_bytes()).hexdigest() in REPLACED
+
+
 def install_builtin(root: Path) -> list[str]:
-    """Copy the built-in drivers into the library once; a run of the same name is left alone."""
+    """Copy the built-in drivers into the library once, and again when a better one replaced it.
+    Your own run of the same name is left alone."""
     added = []
     for source in sorted(p for p in BUILTIN_DRIVERS.iterdir() if p.is_dir()):
-        if not (root / source.name).exists():
-            shutil.copytree(source, root / source.name)
+        copy = root / source.name
+        if _is_replaced(copy):
+            shutil.rmtree(copy)
+        if not copy.exists():
+            shutil.copytree(source, copy)
             added.append(source.name)
     return added
 

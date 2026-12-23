@@ -11,7 +11,7 @@
 - Move the pen back over the road you just drew to erase it, then carry on from there.
 - A finished drawing shows right away; the detailed picture of it is painted in the background.
 - A car you watch is no longer sent back to the start after a minute.
-- Two more built-in drivers. Quick handles sharp corners: no crashes in about 3 hours of driving on drawn tracks such as squares and triangles, where the racer crashes about 0.8 times a minute. The drifter slides through corners and drives straight in between.
+- Two more built-in drivers. Quick handles sharp corners: no crashes in about 3 hours of driving on drawn tracks such as squares and triangles, where the racer crashes about 0.8 times a minute. It copes with slippery roads too: about one crash an hour at 70% grip. The drifter slides through corners and drives straight in between.
 - Training: tracks with sharp corners, points for keeping room to the walls, sliding that only pays in corners, and exams that no longer make the graphics card wait. A driver now trains in about 15 minutes.
 - A fourth built-in driver, adaptive: its memory feels the tyre grip and it slows down when grip drops. At 70% grip it crashes about 0.02 times a minute, the all-rounder 2.3 times.
 - The bottom bar reads as one path: pick a driver, a car and a track, then watch, drive or train.
