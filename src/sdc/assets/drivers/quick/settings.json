@@ -4,15 +4,16 @@
   "seed": 0,
   "car": "drifter",
   "train_tracks": 128,
-  "eval_tracks": 8,
+  "eval_tracks": 4,
   "eval_cars": 8,
   "eval_every": 2000000,
-  "eval_seconds": 60.0,
+  "eval_seconds": 120.0,
+  "best_by": "return",
   "safety": null,
   "checkpoint_every": 10000000,
   "log_every": 400000,
   "keep_replay": false,
-  "keep_episodes": false,
+  "keep_episodes": true,
   "demos": [],
   "track_files": [],
   "algorithm": "sac",
@@ -23,6 +24,15 @@
     "final_learning_rate": 3e-05,
     "average_critics": true,
     "adam_beta2": 0.95
+  },
+  "memory": {
+    "schema": 2,
+    "units": 64,
+    "sequence": 80,
+    "burn_in": 20,
+    "stretches": 64,
+    "updates": 16,
+    "learning_rate": 0.001
   },
   "env": {
     "schema": 1,
@@ -37,10 +47,13 @@
     "observation": "sim",
     "action_delay": 0,
     "observation_delay": 0,
+    "history": 0,
+    "history_seconds": 1.0,
     "motion_noise": 0.0,
     "random_start": true,
     "both_directions": true,
     "collision_spacing": 0.02,
+    "room": 0.4,
     "lidar": {
       "schema": 1,
       "beams": 32,
@@ -57,7 +70,7 @@
       "progress": 2.5,
       "speed": 0.0,
       "time": 0.2,
-      "crash": 100.0,
+      "crash": 40.0,
       "drift": 0.0,
       "jerk": 0.3,
       "g_force": 0.5,
@@ -68,7 +81,8 @@
       "slip_min_deg": 4.0,
       "slip_max_deg": 25.0,
       "cap": 1.5,
-      "spin_deg": 60.0
+      "spin_deg": 60.0,
+      "corners_only": false
     },
     "randomise": {
       "schema": 1,
@@ -152,12 +166,33 @@
         0.1,
         0.5
       ]
-    },
-    "room": 0.4
+    }
+  },
+  "agent": {
+    "schema": 2,
+    "gamma": 0.995,
+    "learning_rate": 0.0001,
+    "batch_size": 256,
+    "replay_size": 1000000,
+    "learning_starts": 10000,
+    "replay_ratio": 0.25,
+    "target_update": 2000,
+    "n_step": 1,
+    "reward_scale": 10.0,
+    "average_decay": 0.999,
+    "epsilon_start": 1.0,
+    "epsilon_end": 0.01,
+    "epsilon_transitions": 60000,
+    "epsilon_eval": 0.001,
+    "hidden": [
+      256,
+      256
+    ],
+    "grad_clip": 10.0
   },
   "sac": {
     "schema": 2,
-    "gamma": 0.998,
+    "gamma": 0.995,
     "learning_rate": 0.0003,
     "batch_size": 1024,
     "replay_size": 2000000,
@@ -192,20 +227,52 @@
     "spacing": 0.25,
     "resolution": 0.05,
     "max_attempts": 200,
-    "corners": 0.7
+    "corners": 0.7,
+    "corner_points": [
+      4,
+      12
+    ],
+    "corner_radius": 5.0
   },
   "generalist": {
     "schema": 1,
-    "enabled": false
+    "enabled": false,
+    "start_stage": 0,
+    "advance_laps": 1.5,
+    "drift_share": 0.5,
+    "relabel_share": 0.5,
+    "progress": [
+      0.5,
+      2.0
+    ],
+    "speed": [
+      0.0,
+      1.0
+    ],
+    "crash": [
+      5.0,
+      20.0
+    ],
+    "drift": [
+      0.0,
+      2.0
+    ],
+    "jerk": [
+      0.0,
+      0.0
+    ],
+    "g_force": [
+      0.0,
+      0.0
+    ],
+    "wall": [
+      0.0,
+      0.0
+    ],
+    "time_factor": [
+      1.0,
+      2.0
+    ]
   },
-  "memory": {
-    "schema": 2,
-    "units": 64,
-    "sequence": 80,
-    "burn_in": 20,
-    "stretches": 64,
-    "updates": 16,
-    "learning_rate": 0.001
-  },
-  "best_by": "return"
+  "init_from": null
 }

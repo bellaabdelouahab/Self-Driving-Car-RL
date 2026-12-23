@@ -56,7 +56,7 @@ def test_the_driver_list_marks_and_picks(runs_folder):
     w = window("racer")
     drivers = DriverList(w)
     names = [r.name for r in drivers.runs]
-    assert sorted(names) == ["adaptive", "all-rounder", "racer", "steady"]
+    assert sorted(names) == ["adaptive", "all-rounder", "drifter", "quick", "racer", "steady"]
     drivers.mark()
     active = [b.text for b in drivers.items if isinstance(b, Button) and b.active]
     assert active == ["racer"]

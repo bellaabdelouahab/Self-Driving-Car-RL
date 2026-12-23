@@ -157,7 +157,15 @@ def test_evaluation_drives_can_outlast_training_episodes(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "name, laps", [("racer", 8), ("all-rounder", 6.5), ("steady", 5.5), ("adaptive", 6.5)]
+    "name, laps",
+    [
+        ("racer", 8),
+        ("all-rounder", 6.5),
+        ("steady", 5.5),
+        ("adaptive", 6.5),
+        ("quick", 7),
+        ("drifter", 6),
+    ],
 )
 def test_the_builtin_drivers_install_once_and_drive(tmp_path, name, laps):
     from sdc.drivers.load import load_player
@@ -165,7 +173,8 @@ def test_the_builtin_drivers_install_once_and_drive(tmp_path, name, laps):
     from sdc.simulator.env import BatchedEnv
     from sdc.simulator.random_tracks import TrackPool
 
-    assert install_builtin(tmp_path) == ["adaptive", "all-rounder", "racer", "steady"]
+    names = ["adaptive", "all-rounder", "drifter", "quick", "racer", "steady"]
+    assert install_builtin(tmp_path) == names
     assert install_builtin(tmp_path) == []
     info = read_run(tmp_path / name)
     assert info.recorded() and info.best is not None and info.best["laps"] > laps
