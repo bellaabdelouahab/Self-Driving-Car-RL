@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from sdc.training.settings import TrainSettings
 
+STOP_WAIT = 60.0  # seconds a stopping run gets to save before it's killed
+
 Message = tuple[str, dict[str, Any]]
 
 
@@ -82,7 +84,11 @@ class LocalTraining:
             self.paused,
             self.stopping,
         )
-        self.stop_asked = 0.0  # monotonic time Stop was pressed
+        self.started = time.monotonic()
+        self.stop_asked = 0.0  # when Stop was pressed
+        self.phase = "getting ready"
+        self.numbers: dict[str, Any] = {}  # the latest, by the names the trainer uses
+        self.ended = ""  # how it ended, once it has
         self.process = ctx.Process(target=_work, args=args, daemon=True)
         self.process.start()
 
@@ -99,6 +105,48 @@ class LocalTraining:
             except queue.Empty:
                 break
         return out
+
+    def read(self) -> list[Message]:
+        """What happened since the last time. Call this every frame."""
+        news = self.poll()
+        for kind, data in news:
+            if kind == "start":
+                self.phase, self.numbers["goal"] = "learning", data["goal"]
+            elif kind == "frame":
+                for name in ("transitions", "episodes", "epsilon"):
+                    self.numbers[name] = data[name]
+            elif kind == "log":
+                self.numbers["laps"] = data["laps"]
+            elif kind == "eval":
+                self.numbers["best"] = data["best"]
+            elif kind == "done":
+                self.ended = f"{self.folder.name}: saved at {data['transitions']:,} steps"
+            elif kind == "error":
+                self.ended = f"{self.folder.name} failed: {data['message'][:60]}"
+                print(data["trace"])
+        if self.stop_asked and self.alive and time.monotonic() - self.stop_asked > STOP_WAIT:
+            self.kill()
+            self.ended = f"{self.folder.name}: saving took too long, stopped without it"
+        if not self.alive and not self.ended:  # died without a word
+            self.ended = f"{self.folder.name}: training quit (exit {self.process.exitcode})"
+        return news
+
+    def lines(self) -> list[tuple[str, str]]:
+        """The training card: a name and a value per line."""
+
+        def show(name: str, form: str) -> str:
+            value = self.numbers.get(name)
+            return "-" if value in (None, "") else form.format(value)
+
+        goal = self.numbers.get("goal")
+        done = f"{self.numbers.get('transitions', 0) / goal:.0%}" if goal else "-"
+        return [
+            ("Done", done),
+            ("Practice drives", show("episodes", "{:,}")),
+            ("Laps per drive", show("laps", "{:.1f}")),
+            ("Best test drive", show("best", "{:.1f} laps")),
+            ("Trying new things", show("epsilon", "{:.0%}")),
+        ]
 
     def set_speed(self, speed: float) -> None:
         self.speed.value = speed
@@ -120,6 +168,7 @@ class LocalTraining:
     def stop(self, wait: float = 0.0) -> None:
         """Ask the run to stop; it checkpoints first, so give it `wait` seconds to finish."""
         self.stop_asked = self.stop_asked or time.monotonic()
+        self.phase = "saving"
         self.stopping.set()
         self.paused.clear()
         deadline = time.monotonic() + wait

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -27,6 +28,9 @@ from sdc.app.widgets import (
     _fit,
     text_width,
 )
+
+if TYPE_CHECKING:
+    from sdc.app.window import Window
 
 BIG = 2.8 * FONT  # the speed
 WIDTH = 236  # points
@@ -170,7 +174,7 @@ class HudCard(Widget):
         for k in range(3):
             head, value = columns[2 * k], columns[2 * k + 1]
             head.text, head.font_size = heads[k], FONT * 0.75 * ui
-            head.position = (left + k * col_w, y, 0)
+            head.position = (left + k * col_w, round(y), 0)
             value.text, value.font_size = values[k], FONT * 1.15 * ui
             value.position = (left + k * col_w, y - 0.75 * ROW * ui, 0)
 
@@ -229,3 +233,39 @@ class StatsCard(Widget):
             label.text, label.font_size, label.position = name, FONT * ui, (left, y, 0)
             number.text, number.font_size, number.anchor_x = value, FONT * ui, "right"
             number.position = (right, y, 0)
+
+
+def hud_info(w: Window) -> HudInfo:
+    """What the card shows about the watched car."""
+    sc, i, dt = w.scene, min(w.focus, w.scene.n - 1), w.env.agent_dt
+    copies = f"ringed car, {sc.n - 1} faded copies" if sc.n > 1 else ""
+    track = f"track {w.track_index + 1} of {len(w.tracks)}"
+    now = w.sim_time
+    timing: Hashable = ("here", id(w.env), sc.track.spec.id)  # what the lap times are of
+    if w.playback is not None:
+        p = w.playback
+        now, timing = p.t * dt, ("replay", p.run.name, p.transitions, p.track)
+        role, detail = "Replay", ", ".join(filter(None, [p.run.name, copies]))
+        track = f"a test drive, track {p.track + 1} of {len(p.episodes)}"
+    elif w.training is not None:
+        now, timing = 0.0, None
+        role, detail = "Learning", copies
+        track = "practising on random tracks"
+    elif w.human and i == 0:
+        role, detail = "You", "car 1, arrows and Space"
+    elif w.agent is not None:
+        role, detail = "AI driver", ", ".join(filter(None, [w.driver_name, copies]))
+    else:
+        role, detail = "No driver yet", copies
+    w.lap_timer.update(sc.laps, now, timing)
+    return HudInfo(
+        role,
+        detail,
+        abs(float(sc.vx[i])),
+        max(float(sc.laps[i]), 0.0),
+        w.lap_timer.current(i, now) if timing else None,
+        w.lap_timer.best_lap(i) if timing else None,
+        track,
+        "",
+        w.paused,
+    )

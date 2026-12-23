@@ -20,7 +20,7 @@ from sdc.app.track_drawing import WIDTH_RANGE, Curve, Stroke
 from sdc.simulator import geometry as geo
 
 if TYPE_CHECKING:
-    from sdc.app.window import Viewer
+    from sdc.app.window import Window
 
 LINE_PX = 2.0
 EDGE_PX = 40  # pen this close to the window edge pans the view
@@ -32,8 +32,8 @@ WALL = (230, 230, 230, 255)
 
 
 class DrawTool:
-    def __init__(self, viewer: Viewer) -> None:
-        self.viewer = viewer
+    def __init__(self, window: Window) -> None:
+        self.window = window
         self.stroke: Stroke | None = None
         self.pen = False
         self.mouse = np.zeros(2)  # world
@@ -82,7 +82,7 @@ class DrawTool:
     # --- input ---
 
     def _world(self, x: float, y: float) -> np.ndarray:
-        return self.viewer.camera.to_world([x, y])
+        return self.window.camera.to_world([x, y])
 
     def _draw_at(self, x: float, y: float) -> None:
         assert self.stroke is not None
@@ -100,7 +100,7 @@ class DrawTool:
     def on_mouse_drag(self, x: int, y: int, dx: int, dy: int, buttons: int, mods: int) -> None:
         if not self.pen:
             return
-        v = self.viewer
+        v = self.window
         # the pen near an edge drags the view along, so long tracks fit in one stroke
         pan_x = EDGE_SPEED * (int(x < EDGE_PX) - int(x > v.width - EDGE_PX))
         pan_y = EDGE_SPEED * (int(y < EDGE_PX) - int(y > v.height - EDGE_PX))
@@ -122,7 +122,7 @@ class DrawTool:
         return False
 
     def on_mouse_scroll(self, x: int, y: int, scroll_x: float, scroll_y: float) -> bool:
-        keys, key = self.viewer.keys, pyglet.window.key
+        keys, key = self.window.keys, pyglet.window.key
         if self.stroke is None or not (keys[key.LSHIFT] or keys[key.RSHIFT]):
             return False  # plain wheel zooms
         self.set_width(self.stroke.width + 0.1 * (scroll_y or scroll_x))
@@ -140,9 +140,9 @@ class DrawTool:
         elif symbol == key.L:
             self.stroke.close()
         elif symbol in (key.ENTER, key.RETURN):
-            self.viewer.finish_drawing()
+            self.window.finish_drawing()
         elif symbol == key.ESCAPE:
-            self.viewer.cancel_drawing()
+            self.window.cancel_drawing()
         else:
             return False
         return True
@@ -154,7 +154,7 @@ class DrawTool:
         s = self.stroke
         if s is None:
             return
-        scale = self.viewer.camera.scale
+        scale = self.window.camera.scale
         state = (len(s.controls), s.closed, s.controls[-1] if s.controls else None, scale)
         if state != self.drawn:
             self._build_track(s.curve(), scale)

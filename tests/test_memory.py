@@ -28,7 +28,7 @@ def test_the_app_remembers_as_the_gpu_does():
     app = Remembering(Echo(), learner.for_the_app(p))
     for t in range(6):
         app.forget(first[:, t]) if t else None
-        assert app.remember(obs[:, t], np.zeros((4, 2))) == pytest.approx(gpu[:, t], abs=1e-5)
+        assert app.feel(obs[:, t], np.zeros((4, 2))) == pytest.approx(gpu[:, t], abs=1e-5)
 
 
 def test_the_memory_learns_to_guess():
@@ -60,7 +60,7 @@ def test_stretches_are_one_car_in_order():
 class Echo:
     """A driver that hands back what it was given."""
 
-    def act(self, obs, context, deterministic=False):
+    def choose_action(self, obs, context, deterministic=False):
         return obs
 
     def to_controls(self, action):

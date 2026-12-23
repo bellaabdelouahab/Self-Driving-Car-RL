@@ -142,6 +142,15 @@ class RunInfo:
         found = (int(p.name.split(".")[0]) for p in folder.glob("*.npz") if p.stem.isdigit())
         return sorted(found)
 
+    @property
+    def has_driver(self) -> bool:
+        return (self.folder / "best.keras").exists()
+
+    def best_recording(self) -> int | None:
+        """The transitions of its best exam that was recorded."""
+        laps = {int(row["transitions"]): row["laps"] for row in self.evals}
+        return max(self.recorded(), key=lambda at: laps.get(at, -1.0), default=None)
+
     def episodes_at(self, transitions: int) -> Path:
         return self.folder / "episodes" / f"{transitions}.npz"
 

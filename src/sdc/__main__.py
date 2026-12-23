@@ -145,7 +145,7 @@ def replay(run: str, at: int | None) -> int:
     elif at not in recorded:
         print(f"no recording at {at:,}; there are: {', '.join(f'{t:,}' for t in recorded)}")
         return 1
-    from sdc.app.window import watch
+    from sdc.app.launch import watch
 
     watch(None, run_settings=run_settings(run), replay=(info, at))
     return 0
@@ -312,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "view":
         from pathlib import Path
 
-        from sdc.app.window import watch
+        from sdc.app.launch import watch
         from sdc.paths import runs_dir
         from sdc.training.settings import TrainSettings
 
@@ -331,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
             theme=args.theme,
         )
     elif args.command == "drive":
-        from sdc.app.window import watch
+        from sdc.app.launch import watch
         from sdc.paths import runs_dir
 
         policy = runs_dir() / args.run / "best.keras" if args.run else None

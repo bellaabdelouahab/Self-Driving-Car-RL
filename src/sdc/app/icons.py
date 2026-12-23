@@ -7,6 +7,7 @@ from typing import Any
 
 Color = tuple[int, int, int, int]
 KINDS = (
+    "driver",
     "watch",
     "drive",
     "train",
@@ -30,7 +31,10 @@ def draw(
 
     out: list[Any] = []
     kw = {"color": color, "batch": batch, "group": group}
-    if kind == "watch":  # play, in a ring
+    if kind == "driver":  # a head and shoulders
+        out.append(shapes.Circle(cx, cy + 0.22 * s, 0.22 * s, **kw))
+        out.append(shapes.Sector(cx, cy - 0.46 * s, 0.42 * s, angle=180, start_angle=0, **kw))
+    elif kind == "watch":  # play, in a ring
         out.append(shapes.Arc(cx, cy, 0.48 * s, thickness=0.09 * s, **kw))
         out.append(
             shapes.Triangle(
