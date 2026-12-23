@@ -4,7 +4,8 @@ The pen leaves control points CONTROL metres apart and steers towards the mouse 
 never turning tighter than the width allows, so bends can't fold the walls. The centre line is
 a Catmull-Rom curve through the controls, resampled to SPACING; that smoothed line is checked
 for running into another part of the track. The pen goes as far as it can, and if it has boxed
-itself in it takes back a few metres and goes round. Coming back to the start closes the loop.
+itself in it takes back a few metres and goes round. Moving the pen back over the road it just
+drew erases that road. Coming back to the start closes the loop.
 Closing looks for a road from the end to the start that a car could drive, and may redraw a few
 metres at either end to find one.
 """
@@ -29,6 +30,8 @@ TURN_MARGIN = 1.6  # the pen's tightest bend, relative to the fold limit of half
 MAX_STEPS = 400  # pen steps per mouse move
 LAZY = 1.2  # metres the pen trails the mouse, which smooths out a shaky hand
 BACKTRACK = 6  # control points the pen may take back to get out of a dead end
+ERASE_FROM = 3  # control points back along the road before it counts as erasing, not a shaky hand
+ERASE_REACH = 2.0  # road widths behind the end where the pen can erase
 CLOSE_TRIM = 12.0  # metres that closing may redraw at each end to find a smooth join
 CLOSE_REACH = 2.5  # letting go this many times further out than `near_start` still closes
 
@@ -52,6 +55,8 @@ class Stroke:
     checkpoints: list[int] = field(default_factory=lambda: [0])  # control counts to undo to
     redo_stack: list[tuple[list[tuple[float, float]], list[float]]] = field(default_factory=list)
     before_closing: tuple[list[tuple[float, float]], list[float]] | None = None
+    erasing: bool = False
+    _mouse: tuple[float, float] | None = None  # where it was last, while the button is down
     _back: bool = False  # the mouse is at the start, and closing was already tried
     _rested_at: float = 0.0
     _moved_at: float = 0.0
@@ -71,6 +76,9 @@ class Stroke:
         if self.closed:
             return True
         p = (float(x), float(y))
+        if self._erase_to(p):
+            self._moved_at = now
+            return True
         if self.near_start(*p):
             self.cursor, self.problems = None, []
             if not self._back:
@@ -112,10 +120,48 @@ class Stroke:
         self.widths = self.widths[:base] + [self.width] * keep
         self.checkpoints = [c for c in self.checkpoints if c <= base]
         self.redo_stack.clear()
+        self.erasing = False
         self._moved_at = now
         if self.length_since(self.checkpoints[-1]) >= UNDO_LENGTH:
             self.checkpoints.append(len(self.controls))
         return keep == len(new)
+
+    def _erase_to(self, p: tuple[float, float]) -> bool:
+        """Take the road back to the mouse when it moves back along it. True while the mouse is
+        on that road, where the pen has nothing to add."""
+        last, self._mouse = self._mouse or p, p
+        # a fast mouse skips over road, so follow it in small steps
+        steps = max(1, math.ceil(math.dist(last, p) / CONTROL))
+        on_road = False
+        for spot in np.linspace(last, p, steps + 1)[1:]:
+            on_road = self._erase_step(spot)
+        return on_road
+
+    def _erase_step(self, spot: np.ndarray) -> bool:
+        # only road close behind the end: crossing an older part must not wipe out the rest
+        width = self.widths[-1] if self.widths else self.width
+        first = max(0, len(self.controls) - 1 - int(ERASE_REACH * width / CONTROL))
+        near = np.array(self.controls[first:])
+        if len(near) < 2:
+            return False
+        away = np.hypot(*(near - spot).T)
+        nearest = int(np.argmin(away))
+        keep = first + nearest + 1
+        back = len(self.controls) - keep
+        if away[nearest] > width / 2 or back == 0:
+            return False
+        if back < ERASE_FROM and not self.erasing:
+            return True
+        controls, widths = self.controls[keep:], self.widths[keep:]
+        if self.erasing and self.redo_stack:  # one redo brings back all of it
+            more_controls, more_widths = self.redo_stack.pop()
+            controls, widths = controls + more_controls, widths + more_widths
+        self.redo_stack.append((controls, widths))
+        self.controls, self.widths = self.controls[:keep], self.widths[:keep]
+        self.checkpoints = [c for c in self.checkpoints if c <= keep]
+        self.cursor, self.problems, self.close_error = None, [], ""
+        self.erasing = True
+        return True
 
     def min_radius(self) -> float:
         """Tightest bend the pen makes: the inner wall needs width / 2, plus some room."""
@@ -183,6 +229,7 @@ class Stroke:
     def let_go(self, x: float, y: float) -> None:
         """The button was released. Stopping a little short of the start still closes the loop."""
         self.pause()
+        self.erasing, self._mouse = False, None
         if not self.closed and self.near_start(x, y, CLOSE_REACH) and not self.close():
             self.close_error = ""  # they may not have meant to
 
