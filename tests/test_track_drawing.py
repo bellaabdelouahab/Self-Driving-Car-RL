@@ -189,3 +189,45 @@ def test_letting_go_a_little_short_of_the_start_closes():
     assert not s.closed
     s.let_go(*ring[-1])
     assert s.closed
+
+
+def test_going_back_over_the_road_erases_it_and_drawing_carries_on():
+    s = Stroke(width=2.0)
+    draw(s, [(x, 0.0) for x in np.linspace(0, 20, 100)])
+    draw(s, [(x, 0.3) for x in np.linspace(20, 8, 40)])  # a hand isn't exact
+    assert s.controls[-1][0] == pytest.approx(8, abs=CONTROL)
+    draw(s, [(8.0, y) for y in np.linspace(0, 12, 60)])
+    assert s.cursor is None and s.controls[-1][1] > 8  # off in a new direction
+
+
+@pytest.mark.parametrize("moves", [2, 40])
+def test_erasing_works_at_any_speed_and_one_redo_brings_it_back(moves):
+    s = Stroke(width=2.0)
+    draw(s, [(x, 0.0) for x in np.linspace(0, 20, 100)])
+    long = list(s.controls)
+    draw(s, [(x, 0.0) for x in np.linspace(20, 5, moves)])
+    assert s.controls[-1][0] == pytest.approx(5, abs=CONTROL)
+    s.let_go(5, 0)
+    assert s.redo() and s.controls == long
+
+
+def test_a_boxed_in_pen_backs_out_the_way_it_came():
+    s = Stroke(width=2.0)
+    t = np.linspace(0, 3.5 * np.pi, 400)
+    spiral = np.column_stack([(9 - 0.75 * t) * np.cos(t), (9 - 0.75 * t) * np.sin(t)])
+    draw(s, spiral)
+    n = len(s.controls)
+    draw(s, np.linspace(spiral[-1], (-30, 0), 60))  # out across the older road: no way through
+    assert s.cursor is not None and len(s.controls) >= n - 6
+    draw(s, np.array(s.controls)[::-1][: n // 2])
+    assert s.cursor is None and len(s.controls) == pytest.approx(n / 2, abs=8)
+
+
+def test_a_shaky_hand_does_not_erase():
+    s = Stroke(width=2.0)
+    xs = np.linspace(0, 20, 200)
+    longest = 0
+    for k, x in enumerate(xs):
+        s.add(x + 0.5 * np.sin(k), 0.2 * np.cos(3 * k))
+        assert len(s.controls) >= longest
+        longest = len(s.controls)

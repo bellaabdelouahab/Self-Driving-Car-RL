@@ -2,8 +2,8 @@
 
 Hold the left button and draw; the right button still pans. Shift+wheel sets the width of
 what comes next, Ctrl+Z / Ctrl+Y undo and redo, L closes the loop from wherever the end is,
-Enter finishes, Esc gives up. Coming back to the start closes the loop too. Near the window
-edge the view follows the pen.
+Enter finishes, Esc gives up. Coming back to the start closes the loop too, and going back
+over the road just drawn erases it. Near the window edge the view follows the pen.
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ class DrawTool:
         if s.cursor is not None:
             kinds = sorted({p.kind for p in s.problems})
             why = "bend too tight" if kinds == ["knot"] else "too close to the track"
-            return f"can't go there: {why}"
+            return f"{why}: go back over the road to erase"
         if s.near_start(*self.mouse):
             return "let go to close the loop"
         length = s.length_since(0)
