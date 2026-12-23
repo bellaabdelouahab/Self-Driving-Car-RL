@@ -5,6 +5,9 @@ and runs it, so Kaggle trains exactly the code `sdc cloud` prints a line for. On
 kernel at a time: a second push while one is queued or running stacks versions in Kaggle's
 queue, so it is refused. With `wait`, it follows the run and imports every zip it left.
 
+Kaggle sometimes leaves a run queued for good, and starts the same one at once when it is
+deleted and pushed again. With `wait` that happens by itself after `PATIENCE`.
+
 Needs the `kaggle` command signed in (`~/.kaggle/access_token` or `kaggle.json`).
 """
 
@@ -22,6 +25,8 @@ from sdc.settings import SettingsError
 ACCELERATOR = "NvidiaTeslaT4"  # two of them on Kaggle; without one a GPU script queues forever
 BUSY = ("queued", "running")
 DONE = ("complete", "error", "cancel")
+PATIENCE = 600.0  # seconds in the queue before starting over
+TRIES = 4  # the last one waits as long as it takes
 
 SCRIPT = '''"""sdc on Kaggle, pushed by `sdc cloud --kaggle`: the checked worker at one commit."""
 import hashlib, subprocess, sys, urllib.request
@@ -107,9 +112,16 @@ def push(
     return kernel
 
 
-def follow(kernel: str, every: float = 60.0, say: Callable[[str], None] = print) -> str:
-    """Wait for the kernel to finish, saying each change of state; returns the last."""
+def follow(
+    kernel: str,
+    every: float = 60.0,
+    say: Callable[[str], None] = print,
+    patience: float | None = None,
+) -> str:
+    """Wait for the kernel to finish, saying each change of state; returns the last. With
+    `patience`, it gives up ("queued") on one still queued after that many seconds."""
     last = ""
+    pushed = time.monotonic()
     while True:
         state = status(kernel)
         if state != last:
@@ -117,7 +129,29 @@ def follow(kernel: str, every: float = 60.0, say: Callable[[str], None] = print)
             last = state
         if state.startswith(DONE):
             return state
+        if state == "queued" and patience is not None and time.monotonic() - pushed > patience:
+            return state
         time.sleep(every)
+
+
+def push_and_follow(
+    folder: Path, kernel: str, url: str, digest: str, worker_args: list[str]
+) -> tuple[str, str]:
+    """Push and follow a run, starting over when Kaggle leaves it queued. Returns the kernel
+    that ran in the end, and its last state."""
+    name = kernel
+    for attempt in range(1, TRIES + 1):
+        new = status(name) == "none"
+        push(folder, name, url, digest, worker_args)
+        print(f"pushed {name}: https://www.kaggle.com/code/{name} (live log under Logs)")
+        # deleting a kernel that ran before would delete its results too, so that one just waits
+        state = follow(name, patience=PATIENCE if new and attempt < TRIES else None)
+        if state != "queued":
+            break
+        print(f"{name} is stuck in Kaggle's queue: deleting it and starting again")
+        kaggle("kernels", "delete", name, "--yes")
+        name = f"{kernel}-{time.strftime('%H%M%S')}"
+    return name, state
 
 
 def download(kernel: str, into: Path) -> list[Path]:
