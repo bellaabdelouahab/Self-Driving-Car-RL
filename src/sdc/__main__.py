@@ -137,7 +137,7 @@ def replay(run: str, at: int | None) -> int:
     info = read_run(runs_dir() / run)
     recorded = info.recorded()
     if not recorded:
-        print(f"{run} has no recorded drives (runs record them from Phase 7 on)")
+        print(f"{run} has no recorded drives (older versions didn't record them)")
         return 1
     if at is None:
         scores = {int(row["transitions"]): row["laps"] for row in info.evals}

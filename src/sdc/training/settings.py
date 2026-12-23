@@ -60,7 +60,7 @@ class TrainSettings(Settings):
     # saved tracks (names in the tracks folder, or paths) trained on with the generated ones;
     # with train_tracks 0, only these
     track_files: tuple[str, ...] = ()
-    # ddqn: 30 discrete actions; sac: continuous controls, the main driver from Phase 6 on
+    # ddqn: 30 discrete actions; sac: continuous controls, the main driver
     algorithm: Literal["ddqn", "sac"] = "ddqn"
     # set: train on the GPU, SAC only (pip install sdc[jax])
     jax: GpuSettings | None = None
