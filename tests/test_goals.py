@@ -12,7 +12,8 @@ from sdc.simulator.random_tracks import TrackPool
 from sdc.simulator.rewards import RewardWeights
 from sdc.simulator.settings import EnvSettings
 from sdc.training.goals import Curriculum, GeneralistSettings, sample_weights
-from sdc.training.trainer import Trainer, TrainSettings
+from sdc.training.settings import TrainSettings
+from sdc.training.trainer import Trainer
 
 TRACK = TrackPool(1, seed=3).tracks[0]
 

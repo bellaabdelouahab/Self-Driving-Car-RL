@@ -46,7 +46,7 @@ def mlp(params: Params, x: jax.Array) -> jax.Array:
 
 
 def keras_weights(params: Params) -> list[np.ndarray]:
-    """The actor's weights in `agents.sac.mlp`'s order, for `actor.set_weights`."""
+    """The actor's weights in `drivers.networks.mlp`'s order, for `actor.set_weights`."""
     out = []
     for layer in params:
         keys = ("kernel", "bias") if "kernel" in layer else ("gamma", "beta")
@@ -55,7 +55,7 @@ def keras_weights(params: Params) -> list[np.ndarray]:
 
 
 def from_keras(weights: list[np.ndarray], like: Params) -> Params:
-    """Keras weights in `agents.sac.mlp`'s order (`net.get_weights()`) as params shaped like
+    """Keras weights in `drivers.networks.mlp`'s order (`net.get_weights()`) as params shaped like
     `like`, the inverse of `keras_weights`."""
     out: Params = []
     flat = iter(weights)

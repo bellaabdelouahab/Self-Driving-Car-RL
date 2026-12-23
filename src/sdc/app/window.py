@@ -62,7 +62,7 @@ from sdc.training.library import RunInfo, list_runs
 
 if TYPE_CHECKING:  # TensorFlow takes seconds to load; driving and drawing don't need it
     from sdc.drivers.base import Agent
-    from sdc.training.trainer import TrainSettings
+    from sdc.training.settings import TrainSettings
 
 BEAM = (80, 220, 255)
 SHADOWS = pyglet.graphics.Group(order=0)  # obstacle shadows, under every obstacle
@@ -301,7 +301,7 @@ class Viewer(pyglet.window.Window):
         def load() -> None:
             try:
                 from sdc.drivers.load import load_player
-                from sdc.training.trainer import TrainSettings
+                from sdc.training.settings import TrainSettings
 
                 settings = TrainSettings.load(run.folder / "settings.json")
                 env = BatchedEnv(Car.builtin(settings.car), track, settings.env.replace(cars=cars))
@@ -736,8 +736,8 @@ class Viewer(pyglet.window.Window):
         if self.agent is None:
             actions = np.zeros((env.n, 3))
         else:
-            actions = self.agent.env_actions(
-                self.agent.act(self.obs, env.context, deterministic=True)
+            actions = self.agent.to_controls(
+                self.agent.choose_action(self.obs, env.context, deterministic=True)
             )
         if self.human:
             k, key = self.keys, pyglet.window.key

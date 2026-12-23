@@ -1,47 +1,43 @@
-"""Training loop: collect with the batched env, update the agent, evaluate, checkpoint.
+"""Training on an ordinary computer. (gpu/trainer.py does the same on a GPU, much faster.)
 
-A run folder holds everything about one training run:
-
-    settings.json   the TrainSettings it was started with
-    train.csv       training progress every `log_every` transitions
-    eval.csv        evaluation results
-    best.keras      policy with the best evaluation score so far
-    checkpoint/     latest resumable state (agent, replay buffer, counters)
-
-A new run can start from the networks of another (`init_from`), say a trained racer that is
-to learn a new goal such as comfort, instead of from scratch.
+The loop in `run` is the whole idea: the driver chooses an action for every car, the cars move,
+the driver remembers what happened, and learns from what it remembers. Every so often it takes
+an exam, and the best driver so far is saved.
 """
 
 from __future__ import annotations
 
-import csv
 import json
 import logging
-import shutil
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import Any
 
 import numpy as np
 
-from sdc.drivers.base import Agent, Transitions
-from sdc.drivers.ddqn import DDQN, DDQNSettings
-from sdc.drivers.memory import MemorySettings
-from sdc.drivers.sac import SAC, SACSettings
-from sdc.paths import runs_dir, tracks_dir
-from sdc.settings import Settings, SettingsError
-from sdc.simulator import rewards
+from sdc.drivers.base import Transitions
+from sdc.drivers.ddqn import DDQN
+from sdc.drivers.sac import SAC
+from sdc.settings import SettingsError
 from sdc.simulator.car import Car
-from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv, End
-from sdc.simulator.random_tracks import TrackGenSettings, TrackPool
-from sdc.simulator.safety_brake import SafetySettings, guard
-from sdc.simulator.settings import EnvSettings
+from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv, Step
+from sdc.simulator.safety_brake import guard
 from sdc.simulator.track import Track
 from sdc.training.demos import load_demos
-from sdc.training.goals import Curriculum, GeneralistSettings
+from sdc.training.evaluate import CRASHES, EvalResult, evaluate
+from sdc.training.goals import Curriculum
 from sdc.training.library import EvalRecorder
+from sdc.training.run_folder import (
+    add_row,
+    exam_tracks,
+    last_checkpoint,
+    new_checkpoint,
+    open_run,
+    run_to_start_from,
+    training_tracks,
+)
+from sdc.training.settings import TrainSettings
 
 log = logging.getLogger(__name__)
 
@@ -73,121 +69,15 @@ class Throttle:
             self.start, self.simulated = now, 0.0
 
 
-@dataclass(frozen=True)
-class JaxSettings(Settings):
-    """Training on the GPU from end to end (src/sdc/gpu), SAC only."""
-
-    SCHEMA: ClassVar[int] = 1
-
-    cars: int = 1024
-    steps_per_call: int = 16  # env steps compiled into one call, followed by their updates
-    # the learning rate at the end of the run, reached on a cosine from sac.learning_rate;
-    # None keeps it constant. Late in long runs a high rate keeps pushing speed up and
-    # crashes follow, so it settles what was learnt instead
-    final_learning_rate: float | None = None
-
-    def validate(self) -> None:
-        if self.cars < 1 or self.steps_per_call < 1:
-            raise SettingsError("jax: cars and steps_per_call must be positive")
-        if self.final_learning_rate is not None and self.final_learning_rate <= 0:
-            raise SettingsError("jax: final_learning_rate must be positive")
-
-
-@dataclass(frozen=True)
-class TrainSettings(Settings):
-    SCHEMA: ClassVar[int] = 1
-
-    transitions: int = 1_000_000
-    seed: int = 0
-    car: str = "red"
-    train_tracks: int = 32
-    eval_tracks: int = 4  # generated with a different seed, never trained on
-    eval_cars: int = 4  # per evaluation track, random start points and directions
-    eval_every: int = 50_000
-    # length of an evaluation drive; None = the training episodes'. Longer than those, laps
-    # measure endurance instead of hitting the ceiling of speed x episode length
-    eval_seconds: float | None = None
-    # the safety brake (simulator/safety_brake.py) between the policy and the car, in training and
-    # evaluation alike, so the policy learns to drive inside it; None = off
-    safety: SafetySettings | None = None
-    checkpoint_every: int = 100_000
-    log_every: int = 10_000
-    keep_replay: bool = True  # include the replay buffer in checkpoints
-    keep_episodes: bool = True  # save every evaluation's drives for the library
-    demos: tuple[str, ...] = ()  # recorded drives (see training/demos.py) put in replay first
-    # saved tracks (names in the tracks folder, or paths) trained on with the generated ones;
-    # with train_tracks 0, only these
-    track_files: tuple[str, ...] = ()
-    # ddqn: 30 discrete actions; sac: continuous controls, the main driver from Phase 6 on
-    algorithm: Literal["ddqn", "sac"] = "ddqn"
-    # set: train on the GPU with the JAX simulator and SAC (pip install sdc[jax])
-    jax: JaxSettings | None = None
-    # set: an LSTM memory beside the driver (drivers/memory.py); JAX trainer only
-    memory: MemorySettings | None = None
-    env: EnvSettings = field(default_factory=EnvSettings)
-    agent: DDQNSettings = field(default_factory=DDQNSettings)
-    sac: SACSettings = field(default_factory=SACSettings)
-    tracks: TrackGenSettings = field(default_factory=TrackGenSettings)
-    # one model for many settings (training/goals.py); off: everything as in `env`
-    generalist: GeneralistSettings = field(default_factory=GeneralistSettings)
-    # a run in the library whose networks (actor, critics, targets, alpha; not its counters or
-    # replay) a new run starts from: its checkpoint, or just best.keras's actor without one.
-    # Older, narrower networks get zero weights for the context columns added since
-    init_from: str | None = None
-
-    def validate(self) -> None:
-        if min(self.transitions, self.eval_tracks, self.eval_cars) < 1:
-            raise SettingsError("transitions, eval_tracks and eval_cars must be positive")
-        if self.eval_seconds is not None and self.eval_seconds <= 0:
-            raise SettingsError("eval_seconds must be positive")
-        if self.train_tracks < 0 or self.train_tracks + len(self.track_files) < 1:
-            raise SettingsError("need at least one training track")
-        if min(self.eval_every, self.checkpoint_every, self.log_every) < 1:
-            raise SettingsError("intervals must be positive")
-        self.env.rewards.check_discount(self.learner.gamma)
-        if self.init_from is not None and not self.init_from.strip():
-            raise SettingsError("init_from must name a run")
-        if self.memory is not None and (self.jax is None or self.init_from is not None):
-            raise SettingsError("a driver with memory trains with the JAX trainer, from scratch")
-
-    @property
-    def learner(self) -> DDQNSettings | SACSettings:
-        """The settings of the agent this run trains."""
-        return self.sac if self.algorithm == "sac" else self.agent
-
-
-def track_file(name: str) -> Path:
-    """A saved track by its name in the tracks folder, or a path to one."""
-    path = Path(name)
-    return path if path.suffix == ".json" else tracks_dir() / f"{name}.track.json"
-
-
-@dataclass
-class EvalResult:
-    laps: float  # mean laps (progress / track length) per episode, the score
-    crash_rate: float
-    mean_return: float
-    mean_speed: float  # m/s along the track
-    # comfort: the mean g the passengers feel, and how much the controls move per second
-    mean_g: float = 0.0
-    jerk: float = 0.0
-
-    def as_row(self) -> dict[str, float]:
-        return {k: round(v, 4) for k, v in self.__dict__.items()}
-
-
-def init_run(name: str) -> Path:
-    """The run folder `init_from` names, checked to hold something to start from."""
-    folder = runs_dir() / name
-    if not (folder / "checkpoint").is_dir() and not (folder / "best.keras").exists():
-        raise SettingsError(f"init_from: no run {name!r} with a checkpoint or best.keras")
-    return folder
+def make_agent(s: TrainSettings, obs_size: int, context_size: int) -> DDQN | SAC:
+    if s.algorithm == "sac":
+        return SAC(obs_size, context_size, s.sac, s.seed)
+    return DDQN(obs_size, context_size, len(DISCRETE_ACTIONS), s.agent, s.seed)
 
 
 def warm_start(agent: DDQN | SAC, name: str) -> None:
-    """Start `agent` from the networks of the run `name`: its checkpoint, else its best
-    actor. Counters, optimiser state and replay start fresh."""
-    folder = init_run(name)
+    """Start `agent` from what the run `name` learnt: its checkpoint, else its best driver."""
+    folder = run_to_start_from(name)
     saved = "actor.weights.h5" if isinstance(agent, SAC) else "online.weights.h5"
     if (folder / "checkpoint" / saved).exists():
         agent.warm_start(folder / "checkpoint")
@@ -199,121 +89,70 @@ def warm_start(agent: DDQN | SAC, name: str) -> None:
         raise SettingsError(f"init_from: {name!r} has no {agent.__class__.__name__} to start from")
 
 
-def make_agent(s: TrainSettings, obs_size: int, context_size: int) -> DDQN | SAC:
-    if s.algorithm == "sac":
-        return SAC(obs_size, context_size, s.sac, s.seed)
-    return DDQN(obs_size, context_size, len(DISCRETE_ACTIONS), s.agent, s.seed)
+class Progress:
+    """How the drives since the last log line went."""
 
+    def __init__(self, cars: int) -> None:
+        self.running = np.zeros(cars)  # reward so far in the drives still going
+        self.clear()
 
-def evaluate(
-    agent: Agent,
-    car: Car,
-    tracks: list[Track],
-    settings: EnvSettings,
-    cars: int,
-    seed: int,
-    stop: Callable[[], bool] = lambda: False,
-    recorder: EvalRecorder | None = None,
-    safety: SafetySettings | None = None,
-) -> EvalResult | None:
-    """One deterministic episode per car on every track, same starts every time.
-    None if `stop()` turned true before it finished."""
-    env = BatchedEnv(car, tracks[0], settings.replace(cars=cars), seed=seed)
-    laps, crashes, returns, speeds, gs, jerks = [], [], [], [], [], []
-    for k, track in enumerate(tracks):
-        obs = env.reset(seed=seed + k, track=track)
-        forget = getattr(agent, "forget", None)  # a driver with memory starts each drive empty
-        if forget is not None:
-            forget()
-        total, felt, moved = np.zeros(cars), np.zeros(cars), np.zeros(cars)
-        finished = np.zeros(cars, dtype=bool)
-        track_laps, ends = np.zeros(cars), [""] * cars
-        if recorder is not None:
-            recorder.start(track)
-        while not finished.all():
-            if stop():
-                return None
-            controls = agent.env_actions(agent.act(obs, env.context, deterministic=True))
-            if safety is not None:
-                controls = guard(env, controls, safety)[0]
-            if recorder is not None:
-                recorder.record(env, controls, ~finished)
-            out = env.step(controls)
-            if forget is not None:
-                forget(out.terminated | out.truncated)
-            total += np.where(finished, 0, out.reward)
-            felt += np.where(finished, 0, out.terms[:, rewards.G_FORCE])
-            moved += np.where(finished, 0, out.terms[:, rewards.JERK])
-            done = (out.terminated | out.truncated) & ~finished
-            for i in np.flatnonzero(done):
-                laps.append(out.episode_progress[i] / track.length)
-                track_laps[i], ends[i] = laps[-1], End(int(out.end[i])).name.lower()
-                crashes.append(out.end[i] in (End.CRASH, End.SPIN, End.STALL))
-                returns.append(total[i])
-                seconds = out.episode_steps[i] * env.agent_dt
-                speeds.append(out.episode_progress[i] / seconds)
-                gs.append(felt[i] / seconds)
-                jerks.append(moved[i] / seconds)
-            finished |= done
-            obs = out.obs
-        if recorder is not None:
-            recorder.finish(list(track_laps), ends)
-    return EvalResult(
-        float(np.mean(laps)),
-        float(np.mean(crashes)),
-        float(np.mean(returns)),
-        float(np.mean(speeds)),
-        float(np.mean(gs)),
-        float(np.mean(jerks)),
-    )
+    def clear(self) -> None:
+        self.recent: dict[str, list[float]] = {"return": [], "laps": [], "crash": []}
+
+    def add(self, out: Step, track_length: float) -> None:
+        self.running += out.reward
+        done = out.terminated | out.truncated
+        for i in np.flatnonzero(done):
+            self.recent["return"].append(self.running[i])
+            self.recent["laps"].append(out.episode_progress[i] / track_length)
+            self.recent["crash"].append(float(out.end[i] in CRASHES))
+        self.running[done] = 0.0
+
+    def means(self) -> dict[str, Any]:
+        return {k: round(float(np.mean(v)), 4) if v else "" for k, v in self.recent.items()}
 
 
 class Trainer:
     def __init__(self, folder: Path, settings: TrainSettings | None = None) -> None:
-        """Start a new run in `folder`, or resume the one already there."""
+        """Start a new run in `folder`, or go on with the one already there."""
         self.folder = folder
-        saved = folder / "settings.json"
-        if saved.exists():
-            self.settings = s = TrainSettings.load(saved)
-            if settings is not None and settings != s:
-                raise SettingsError(f"{folder} already holds a run with different settings")
-        else:
-            self.settings = s = settings or TrainSettings()
-            folder.mkdir(parents=True, exist_ok=True)
-            s.save(saved)
-
+        self.settings = s = open_run(folder, settings)
         self.car = Car.builtin(s.car)
-        drawn = [Track.load(str(track_file(name))) for name in s.track_files]
-        self.pool = TrackPool(s.train_tracks, seed=s.seed, settings=s.tracks, extra=drawn)
-        self.eval_tracks = TrackPool(s.eval_tracks, seed=s.seed + 10_000, settings=s.tracks).tracks
+        self.pool = training_tracks(s)
+        self.eval_tracks = exam_tracks(s)
         self.env = BatchedEnv(self.car, self.pool, s.env, seed=s.seed)
         self.agent = make_agent(s, self.env.obs_size, self.env.context_size)
-        weights = s.env.rewards.vector()
-        self.weights = lambda n: np.tile(weights, (n, 1))
         self.curriculum: Curriculum | None = None
-        if s.generalist.enabled:
-            curriculum = Curriculum(s.generalist, s.env.rewards, s.env.drift, s.learner.gamma)
-            self.curriculum = curriculum
-            self.env.sampler = curriculum.episode
-            relabel_rng = np.random.default_rng(s.seed + 20_000)
-            self.weights = lambda n: curriculum.relabel(relabel_rng, n)
+        self._set_goal()
         self.best = -np.inf
         self.episodes = 0
         self.report: Report = lambda kind, data: None
         self.next_eval = s.eval_every
         self.next_checkpoint = s.checkpoint_every
         self.next_log = s.log_every
-        if not (folder / "checkpoint").exists() and (folder / "checkpoint.old").exists():
-            (folder / "checkpoint.old").rename(folder / "checkpoint")  # crashed mid-swap
-        if (folder / "checkpoint" / "trainer.json").exists():
-            self._resume()  # the demos are in the saved replay already, or were dropped with it
+        checkpoint = last_checkpoint(folder)
+        if checkpoint is not None:
+            self._resume(checkpoint)
             return
         if s.init_from is not None:
             warm_start(self.agent, s.init_from)
         if s.demos:
             demos = load_demos(s.demos, self.env.obs_size, self.env.context_size)
-            self.agent.add_demos(demos)
+            self.agent.remember_demos(demos)
             log.info("added %d demonstration steps", len(demos.action))
+
+    def _set_goal(self) -> None:
+        """What the driver is rewarded for: the run's own weights, or with a generalist
+        different ones for each drive (goals.py)."""
+        s = self.settings
+        fixed = s.env.rewards.vector()
+        self.weights = lambda n: np.tile(fixed, (n, 1))
+        if s.generalist.enabled:
+            curriculum = Curriculum(s.generalist, s.env.rewards, s.env.drift, s.learner.gamma)
+            self.curriculum = curriculum
+            self.env.sampler = curriculum.episode
+            rng = np.random.default_rng(s.seed + 20_000)
+            self.weights = lambda n: curriculum.relabel(rng, n)
 
     @property
     def transitions(self) -> int:
@@ -324,6 +163,8 @@ class Trainer:
         """DDQN's epsilon; SAC explores through its own randomness, shown as 0."""
         return self.agent.epsilon if isinstance(self.agent, DDQN) else 0.0
 
+    # --- the loop ---
+
     def run(
         self,
         stop: Callable[[], bool] = lambda: False,
@@ -332,90 +173,50 @@ class Trainer:
     ) -> None:
         """Train until `transitions` or `stop()`.
 
-        `report(kind, data)` gets "start", "track" (when the env moves to another track),
-        "frame" (where the cars are), "log", "eval" and "done". `pace()` returns how many times
-        real time to run at, 0 for flat out; the UI uses both to watch training live.
+        `report(kind, data)` tells the app what is going on: "start", "track", "frame" (where
+        the cars are), "log", "eval" and "done". `pace()` is how many times real time to run
+        at, 0 for as fast as possible.
         """
         s = self.settings
         self.report = report or (lambda kind, data: None)
-        obs = self.env.reset()
-        context = self.env.context
-        update_debt = 0.0
-        episode_return = np.zeros(self.env.n)
-        recent: dict[str, list[float]] = {"return": [], "laps": [], "crash": []}
-        stats = dict.fromkeys(self.agent.STATS, float("nan"))
-        started, started_at = time.perf_counter(), self.transitions
-        lidar = self.env.senses.lidar
-        self.report("start", {"angles": lidar.angles, "mount": lidar.mount, "goal": s.transitions})
-        shown_track: Track | None = None
+        self._show_start()
+        self.started, self.started_at = time.perf_counter(), self.transitions
+        self.progress = Progress(self.env.n)
+        self.stats = dict.fromkeys(self.agent.STATS, float("nan"))
+        self.updates_owed = 0.0
         throttle = Throttle(self.env.agent_dt)
-        last_frame = 0.0
+        obs, context = self.env.reset(), self.env.context
 
         while self.transitions < s.transitions and not stop():
-            action = self.agent.act(obs, context)
-            controls = self.agent.env_actions(action)
+            action = self.agent.choose_action(obs, context)
+            controls = self.agent.to_controls(action)
             if s.safety is not None:
                 controls = guard(self.env, controls, s.safety)[0]
             out = self.env.step(controls)
+
             speed = pace() if pace is not None else 0.0
-            if self.env.track is not shown_track:
-                shown_track = self.env.track
-                self.report("track", {"spec": shown_track.spec})
-            if report is not None and (speed > 0 or time.perf_counter() - last_frame > 0.1):
-                self.report("frame", self._frame())
-                last_frame = time.perf_counter()
+            if report is not None:
+                self._show_cars(watching=speed > 0)
             throttle.wait(speed)
+
+            self.agent.remember(self._what_happened(obs, context, action, out))
+            self.progress.add(out, self.env.track.length)
             done = out.terminated | out.truncated
-            next_obs = np.where(done[:, None], out.final_obs, out.obs)
-            self.agent.add(
-                Transitions(
-                    obs, context, action, out.terms, next_obs, out.terminated, out.truncated
-                )
-            )
+            self.episodes += int(done.sum())
             obs = out.obs
             if done.any():
-                context = self.env.context  # a new episode may drive with other settings
-
-            episode_return += out.reward
-            self.episodes += int(done.sum())
-            for i in np.flatnonzero(done):
-                recent["return"].append(episode_return[i])
-                recent["laps"].append(out.episode_progress[i] / self.env.track.length)
-                recent["crash"].append(float(out.end[i] in (End.CRASH, End.SPIN, End.STALL)))
-            episode_return[done] = 0.0
-
-            if self.agent.ready():
-                update_debt += self.env.n * s.learner.replay_ratio
-                if update_debt >= 1:
-                    steps = int(update_debt)
-                    stats = self.agent.update(self.weights, steps)
-                    update_debt -= steps
+                context = self.env.context  # a new drive may have another goal
+            self._learn()
 
             if self.transitions >= self.next_log:
-                elapsed = time.perf_counter() - started
-                row = {
-                    "transitions": self.transitions,
-                    "updates": self.agent.updates,
-                    **({"stage": self.curriculum.stage} if self.curriculum else {}),
-                    "epsilon": round(self.exploration, 4),
-                    "per_second": round((self.transitions - started_at) / elapsed),
-                    "episodes": self.episodes,
-                    **{k: round(float(np.mean(v)), 4) if v else "" for k, v in recent.items()},
-                    **{k: round(v, 4) for k, v in stats.items()},
-                }
-                self._write("train.csv", row)
-                self.report("log", row)
-                log.info(" ".join(f"{k}={v}" for k, v in row.items()))
-                recent = {k: [] for k in recent}
+                self._log()
                 self.next_log += s.log_every
-
             if self.transitions >= self.next_eval:
                 if self._evaluate(stop) is None:
-                    break  # stopped mid-evaluation: it's redone here after a resume
+                    break  # stopped in the middle: it's done again after a resume
                 self.next_eval += s.eval_every
-                obs = self.env.reset()  # the next track from the pool
-                episode_return[:] = 0.0
-
+                obs = self.env.reset()  # on another track
+                self.progress.running[:] = 0.0
             if self.transitions >= self.next_checkpoint:
                 self.checkpoint()
                 self.next_checkpoint += s.checkpoint_every
@@ -423,9 +224,89 @@ class Trainer:
         self.checkpoint()
         self.report("done", {"transitions": self.transitions})
 
-    def _frame(self) -> dict[str, Any]:
-        st, env = self.env.state, self.env
-        return {
+    def _what_happened(
+        self, obs: np.ndarray, context: np.ndarray, action: np.ndarray, out: Step
+    ) -> Transitions:
+        done = out.terminated | out.truncated
+        next_obs = np.where(done[:, None], out.final_obs, out.obs)
+        return Transitions(obs, context, action, out.terms, next_obs, out.terminated, out.truncated)
+
+    def _learn(self) -> None:
+        """`replay_ratio` updates for every step driven, once there is enough to learn from."""
+        if not self.agent.ready():
+            return
+        self.updates_owed += self.env.n * self.settings.learner.replay_ratio
+        steps = int(self.updates_owed)
+        if steps >= 1:
+            self.stats = self.agent.learn(self.weights, steps)
+            self.updates_owed -= steps
+
+    def _log(self) -> None:
+        elapsed = time.perf_counter() - self.started
+        row = {
+            "transitions": self.transitions,
+            "updates": self.agent.updates,
+            **({"stage": self.curriculum.stage} if self.curriculum else {}),
+            "epsilon": round(self.exploration, 4),
+            "per_second": round((self.transitions - self.started_at) / elapsed),
+            "episodes": self.episodes,
+            **self.progress.means(),
+            **{k: round(v, 4) for k, v in self.stats.items()},
+        }
+        self.progress.clear()
+        add_row(self.folder / "train.csv", row)
+        self.report("log", row)
+        log.info(" ".join(f"{k}={v}" for k, v in row.items()))
+
+    def _evaluate(self, stop: Callable[[], bool] = lambda: False) -> EvalResult | None:
+        """The exam. None if it was stopped halfway."""
+        s = self.settings
+        recorder = EvalRecorder() if s.keep_episodes else None
+        result = evaluate(
+            self.agent,
+            self.car,
+            self.eval_tracks,
+            s.exam_env,
+            s.eval_cars,
+            s.seed,
+            stop,
+            recorder,
+            s.safety,
+        )
+        if result is None:
+            return None
+        if recorder is not None:
+            recorder.save(self.folder / "episodes" / f"{self.transitions}.npz")
+        row = {"transitions": self.transitions, **result.as_row()}
+        add_row(self.folder / "eval.csv", row)
+        log.info("eval at %d: %s", self.transitions, result.as_row())
+        if result.laps > self.best:
+            self.best = result.laps
+            self.agent.save_policy(self.folder / "best.keras")
+        if self.curriculum is not None and self.curriculum.advance(result.laps):
+            log.info("curriculum: on to stage %d, %s", self.curriculum.stage, self.curriculum.name)
+        self.report("eval", {**row, "best": self.best})
+        return result
+
+    # --- showing it in the app ---
+
+    def _show_start(self) -> None:
+        lidar = self.env.senses.lidar
+        goal = self.settings.transitions
+        self.report("start", {"angles": lidar.angles, "mount": lidar.mount, "goal": goal})
+        self._shown_track: Track | None = None
+        self._shown_at = 0.0
+
+    def _show_cars(self, watching: bool) -> None:
+        """Where the cars are: every step if someone is watching, else ten times a second."""
+        env, st = self.env, self.env.state
+        if env.track is not self._shown_track:
+            self._shown_track = env.track
+            self.report("track", {"spec": env.track.spec})
+        if not watching and time.perf_counter() - self._shown_at <= 0.1:
+            return
+        self._shown_at = time.perf_counter()
+        frame = {
             "x": st.x.copy(),
             "y": st.y.copy(),
             "yaw": st.yaw.copy(),
@@ -436,47 +317,12 @@ class Trainer:
             "episodes": self.episodes,
             "epsilon": self.exploration,
         }
+        self.report("frame", frame)
 
-    def _evaluate(self, stop: Callable[[], bool] = lambda: False) -> EvalResult | None:
-        s = self.settings
-        recorder = EvalRecorder() if s.keep_episodes else None
-        env = s.env if s.eval_seconds is None else s.env.replace(episode_seconds=s.eval_seconds)
-        result = evaluate(
-            self.agent,
-            self.car,
-            self.eval_tracks,
-            env,
-            s.eval_cars,
-            s.seed,
-            stop,
-            recorder,
-            s.safety,
-        )
-        if result is None:
-            return None  # stopped halfway; it runs again at the same point after a resume
-        if recorder is not None:
-            recorder.save(self.folder / "episodes" / f"{self.transitions}.npz")
-        row = {"transitions": self.transitions, **result.as_row()}
-        self._write("eval.csv", row)
-        log.info("eval at %d: %s", self.transitions, result.as_row())
-        if result.laps > self.best:
-            self.best = result.laps
-            self.agent.save_policy(self.folder / "best.keras")
-        if self.curriculum is not None and self.curriculum.advance(result.laps):
-            log.info("curriculum: on to stage %d, %s", self.curriculum.stage, self.curriculum.name)
-        self.report("eval", {**row, "best": self.best})
-        return result
+    # --- saving ---
 
     def checkpoint(self) -> None:
-        """Save everything needed to resume. Written beside the old checkpoint and swapped in
-        at the end, so a crash halfway (out of memory, window closed) never leaves a broken one.
-        """
-        final, new, old = (
-            self.folder / n for n in ("checkpoint", "checkpoint.new", "checkpoint.old")
-        )
-        shutil.rmtree(new, ignore_errors=True)
-        folder = new
-        self.agent.save_state(folder, replay=self.settings.keep_replay)
+        """Save everything needed to go on later."""
         state: dict[str, Any] = {
             "best": self.best,
             "episodes": self.episodes,
@@ -487,16 +333,11 @@ class Trainer:
         }
         if self.curriculum is not None:
             state["stage"] = self.curriculum.stage
-        (folder / "trainer.json").write_text(json.dumps(state))
-        # Windows can't rename over a folder, so: current -> old, new -> current, drop old
-        if final.exists():
-            shutil.rmtree(old, ignore_errors=True)
-            final.rename(old)
-        new.rename(final)
-        shutil.rmtree(old, ignore_errors=True)
+        with new_checkpoint(self.folder) as folder:
+            self.agent.save_state(folder, replay=self.settings.keep_replay)
+            (folder / "trainer.json").write_text(json.dumps(state))
 
-    def _resume(self) -> None:
-        folder = self.folder / "checkpoint"
+    def _resume(self, folder: Path) -> None:
         self.agent.load_state(folder)
         state = json.loads((folder / "trainer.json").read_text())
         self.best = state["best"]
@@ -508,12 +349,3 @@ class Trainer:
         if self.curriculum is not None:
             self.curriculum.stage = state.get("stage", self.curriculum.stage)
         log.info("resumed %s at %d transitions", self.folder, self.transitions)
-
-    def _write(self, name: str, row: dict[str, Any]) -> None:
-        path = self.folder / name
-        new = not path.exists()
-        with path.open("a", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=list(row))
-            if new:
-                writer.writeheader()
-            writer.writerow(row)

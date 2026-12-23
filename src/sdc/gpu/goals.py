@@ -1,7 +1,7 @@
-"""`training/goals.py` and `drivers/base.relabel` on the device, for the JAX trainer.
+"""`training/goals.py` and `drivers/base.relabel` on the device, for the GPU trainer.
 
-The JAX env runs one physics model per run, so the curriculum's "drift mixed in" stage has
-nothing to mix: the JAX trainer goes from "fixed" straight to "weights sampled" (`jax_stage`).
+The GPU simulator runs one physics model per run, so the curriculum's "drift mixed in" stage has
+nothing to mix: the GPU trainer goes from "fixed" straight to "weights sampled" (`jax_stage`).
 """
 
 from __future__ import annotations
@@ -16,12 +16,12 @@ SAMPLED = STAGES.index("weights sampled")  # the stage that draws each episode's
 
 
 def jax_stage(stage: int) -> int:
-    """The stage the JAX trainer runs for a curriculum stage: drift mixing is skipped."""
+    """The stage the GPU trainer runs for a curriculum stage: drift mixing is skipped."""
     return SAMPLED if stage == STAGES.index("drift mixed in") else stage
 
 
 def sample_weights(s: GeneralistSettings, gamma: float, key: jax.Array, k: int) -> jax.Array:
-    """`context.sample_weights`: (k, len(TERMS)) weights in the order of rewards.TERMS."""
+    """`training.goals.sample_weights`: (k, len(TERMS)) weights in the order of rewards.TERMS."""
     keys = iter(jax.random.split(key, 7))
 
     def draw(lo_hi: tuple[float, float]) -> jax.Array:
@@ -42,7 +42,7 @@ def combine(terms: jax.Array, weights: jax.Array) -> jax.Array:
 def relabel(
     context: jax.Array, terms: jax.Array, weights: jax.Array
 ) -> tuple[jax.Array, jax.Array]:
-    """`agents.base.relabel`: rewards and contexts for new weights. Rows of NaN keep the
+    """`drivers.base.relabel`: rewards and contexts for new weights. Rows of NaN keep the
     weights they were driven with, which the context holds."""
     t = len(rewards.TERMS)
     weights = jnp.where(jnp.isnan(weights), context[:, -t:], weights)

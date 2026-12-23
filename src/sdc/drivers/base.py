@@ -1,4 +1,4 @@
-"""What the trainer needs from an agent. Each algorithm lives in its own single file."""
+"""What every driver can do. Each kind of driver has its own file: ddqn.py, sac.py, memory.py."""
 
 from __future__ import annotations
 
@@ -44,28 +44,35 @@ def relabel(
 
 
 class Agent(Protocol):
-    STATS: tuple[str, ...]  # what `update` reports
-    transitions: int
-    updates: int
+    STATS: tuple[str, ...]  # what `learn` reports
+    transitions: int  # steps driven, all cars together
+    updates: int  # times it has learnt from a batch
 
-    def act(self, obs: np.ndarray, context: np.ndarray, deterministic: bool = False) -> Any: ...
+    def choose_action(
+        self, obs: np.ndarray, context: np.ndarray, deterministic: bool = False
+    ) -> Any:
+        """What to do in each car. `deterministic`: its best, without trying things out."""
 
-    def env_actions(self, action: Any) -> np.ndarray: ...
+    def to_controls(self, action: Any) -> np.ndarray:
+        """Its actions as steering, throttle and handbrake, (cars, 3)."""
 
-    def add(self, batch: Transitions) -> None: ...
+    def remember(self, batch: Transitions) -> None: ...
 
-    def update(self, weights: WeightSampler, steps: int = 1) -> dict[str, float]: ...
+    def remember_demos(self, batch: Transitions) -> None: ...
 
-    def ready(self) -> bool: ...
+    def ready(self) -> bool:
+        """Whether it remembers enough to start learning."""
 
-    def add_demos(self, batch: Transitions) -> None: ...
+    def learn(self, weights: WeightSampler, steps: int = 1) -> dict[str, float]: ...
 
+    # a whole training state, to go on later
     def save_state(self, folder: Path, replay: bool = True) -> None: ...
 
     def load_state(self, folder: Path) -> None: ...
 
     def warm_start(self, folder: Path) -> None: ...
 
+    # just the network that drives
     def save_policy(self, path: Path) -> None: ...
 
     def load_policy(self, path: Path) -> None: ...

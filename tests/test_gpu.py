@@ -8,7 +8,7 @@ import pytest
 jax = pytest.importorskip("jax")
 jnp = pytest.importorskip("jax.numpy")
 
-from sdc.gpu.env import JaxEnv  # noqa: E402
+from sdc.gpu.env import GpuEnv  # noqa: E402
 from sdc.gpu.physics import Cars  # noqa: E402
 from sdc.gpu.sac import SAC, keras_weights  # noqa: E402
 from sdc.simulator.car import Car  # noqa: E402
@@ -52,7 +52,7 @@ def as_cars(ref: BatchedEnv, slots: int = 1) -> Cars:
         best=jnp.asarray(ref.best, jnp.float32),
         stall_time=jnp.asarray(ref.stall_time, jnp.float32),
         steps=jnp.asarray(ref.steps, jnp.int32),
-        scan=jnp.asarray(ref.scan, jnp.float32),
+        scan=jnp.asarray(ref.senses.scan, jnp.float32),
         controls=jnp.asarray(ref.last_controls, jnp.float32),
         disturb_at=jnp.asarray(ref.condition.fault_at, jnp.int32),
         pull=jnp.asarray(ref.condition.pull, jnp.float32),
@@ -111,7 +111,7 @@ def test_steps_like_the_numpy_env(drift: bool, disturbed: bool, grip: bool, hist
     ref.reset(track=track)
     if disturbed:
         fix_disturbances(ref)
-    env = JaxEnv(car, [track], s, 8)
+    env = GpuEnv(car, [track], s, 8)
     step = jax.jit(env.step)
     rng = np.random.default_rng(0)
     ended = 0
@@ -141,7 +141,7 @@ def test_steps_like_the_numpy_env(drift: bool, disturbed: bool, grip: bool, hist
 def test_draws_disturbances() -> None:
     track = TrackPool(2, seed=3).tracks[1]
     s = EnvSettings(disturbances=DISTURBED)
-    cars, _ = JaxEnv(Car.builtin(), [track], s, 512).reset(jax.random.key(0))
+    cars, _ = GpuEnv(Car.builtin(), [track], s, 512).reset(jax.random.key(0))
     at = np.asarray(cars.disturb_at)
     lo, hi = onset_steps(s)
     due = at < NEVER
@@ -155,7 +155,7 @@ def test_draws_disturbances() -> None:
     share = hidden[:, :32].mean(axis=1)
     assert (share >= 0.09).all() and (share <= 0.51).all()
     assert 0.35 < hidden[:, 32].mean() < 0.65 and not hidden[:, 35:].any()
-    quiet, _ = JaxEnv(Car.builtin(), [track], EnvSettings(), 4).reset(jax.random.key(0))
+    quiet, _ = GpuEnv(Car.builtin(), [track], EnvSettings(), 4).reset(jax.random.key(0))
     assert (np.asarray(quiet.condition.fault_at) == NEVER).all()
 
 
@@ -168,13 +168,13 @@ def test_actor_exports_to_keras() -> None:
     player = Player(40, 10)
     player.actor.set_weights(keras_weights(st.actor))
     x = np.random.default_rng(0).standard_normal((5, 50)).astype(np.float32)
-    keras = player.act(x[:, :40], x[:, 40:], deterministic=True)
+    keras = player.choose_action(x[:, :40], x[:, 40:], deterministic=True)
     assert keras == pytest.approx(np.asarray(SAC.deterministic(st.actor, x)), abs=1e-5)
 
 
 def test_trains_and_saves_a_policy(tmp_path) -> None:
-    from sdc.gpu.trainer import JaxTrainer
-    from sdc.training.trainer import TrainSettings
+    from sdc.gpu.trainer import GpuTrainer
+    from sdc.training.settings import TrainSettings
 
     with open("experiments/drift.json") as f:
         s = TrainSettings.from_dict(json.load(f))
@@ -190,10 +190,10 @@ def test_trains_and_saves_a_policy(tmp_path) -> None:
         jax=s.jax.replace(cars=16, steps_per_call=4),
         sac=s.sac.replace(batch_size=64, replay_size=4_000, learning_starts=500),
     )
-    JaxTrainer(tmp_path / "run", s).run()
+    GpuTrainer(tmp_path / "run", s).run()
     assert (tmp_path / "run" / "best.keras").exists()
     assert len((tmp_path / "run" / "eval.csv").read_text().splitlines()) == 3
-    again = JaxTrainer(tmp_path / "run")  # resumes from the checkpoint
+    again = GpuTrainer(tmp_path / "run")  # resumes from the checkpoint
     assert again.transitions >= 3_000
 
 
@@ -219,7 +219,7 @@ def test_contexts_match_the_numpy_env(drift: bool) -> None:
     ref = BatchedEnv(car, track, s, seed=1)
     weights = sample_weights(GeneralistSettings(), 0.99, np.random.default_rng(0), 6)
     ref.car_weights[:] = weights
-    env = JaxEnv(car, [track], s, 6)
+    env = GpuEnv(car, [track], s, 6)
     got = np.asarray(env.contexts(jnp.asarray(weights, jnp.float32)))
     assert got == pytest.approx(ref.context, abs=1e-6)
     base = np.tile(s.rewards.vector(), (6, 1))
@@ -234,7 +234,7 @@ def test_a_car_knows_its_random_grip_as_the_numpy_env_tells_it() -> None:
     car = Car.builtin("drifter")
     ref = BatchedEnv(car, track, s, seed=1)
     ref.reset()
-    env = JaxEnv(car, [track], s, 6)
+    env = GpuEnv(car, [track], s, 6)
     weights = jnp.asarray(np.tile(s.rewards.vector(), (6, 1)), jnp.float32)
     grip = jnp.asarray(ref.condition.factors[:, 1], jnp.float32)
     assert np.asarray(env.contexts(weights, grip)) == pytest.approx(ref.context, abs=1e-6)
@@ -243,7 +243,7 @@ def test_a_car_knows_its_random_grip_as_the_numpy_env_tells_it() -> None:
     assert ref.context[:, 3] == pytest.approx(0.7 * (before + 1) - 1)
     # or it isn't told, and has to feel it
     s = s.replace(randomise=s.randomise.replace(told=False))
-    ref, env = BatchedEnv(car, track, s, seed=1), JaxEnv(car, [track], s, 6)
+    ref, env = BatchedEnv(car, track, s, seed=1), GpuEnv(car, [track], s, 6)
     ref.reset()
     assert np.asarray(env.contexts(weights, grip)) == pytest.approx(ref.context, abs=1e-6)
     assert (ref.context[:, 3] == ref.context[0, 3]).all()
@@ -272,9 +272,9 @@ def test_relabel_matches_the_numpy_one() -> None:
 
 
 def test_generalist_trains_advances_and_resumes(tmp_path) -> None:
-    from sdc.gpu.trainer import JaxTrainer
+    from sdc.gpu.trainer import GpuTrainer
     from sdc.training.goals import GeneralistSettings
-    from sdc.training.trainer import TrainSettings
+    from sdc.training.settings import TrainSettings
 
     with open("experiments/drift.json") as f:
         s = TrainSettings.from_dict(json.load(f))
@@ -293,7 +293,7 @@ def test_generalist_trains_advances_and_resumes(tmp_path) -> None:
         # any score advances; "drift mixed in" is skipped, the JAX env runs one physics model
         generalist=GeneralistSettings(enabled=True, advance_laps=-1.0),
     )
-    trainer = JaxTrainer(tmp_path / "run", s)
+    trainer = GpuTrainer(tmp_path / "run", s)
     weights = np.asarray(trainer.carry["weights"])
     assert weights == pytest.approx(np.tile(s.env.rewards.vector(), (16, 1)))  # stage "fixed"
     trainer.run()
@@ -303,14 +303,14 @@ def test_generalist_trains_advances_and_resumes(tmp_path) -> None:
     assert (tmp_path / "run" / "best.keras").exists()
     assert len((tmp_path / "run" / "eval.csv").read_text().splitlines()) == 3
     assert "stage" in (tmp_path / "run" / "train.csv").read_text().splitlines()[0]
-    again = JaxTrainer(tmp_path / "run")
+    again = GpuTrainer(tmp_path / "run")
     assert again.transitions >= 3_000
     assert again.curriculum is not None and again.curriculum.name == "weights sampled"
     assert np.asarray(again.carry["weights"]) == pytest.approx(weights)
 
 
 def small_jax_run(**kw):
-    from sdc.training.trainer import TrainSettings
+    from sdc.training.settings import TrainSettings
 
     with open("experiments/drift.json") as f:
         s = TrainSettings.from_dict(json.load(f))
@@ -334,22 +334,22 @@ def test_old_checkpoints_resume_and_seed_new_runs(tmp_path, monkeypatch) -> None
     the same outputs, and new runs start from it or from a Keras run."""
     from sdc.drivers.sac import SAC as Player  # noqa: N811
     from sdc.gpu.sac import mlp
-    from sdc.gpu.trainer import JaxTrainer
+    from sdc.gpu.saving import read_arrays, saved_part
+    from sdc.gpu.trainer import GpuTrainer
     from sdc.paths import runs_dir
 
     monkeypatch.setenv("SDC_DATA_DIR", str(tmp_path / "data"))
     s = small_jax_run()
-    old = JaxTrainer(runs_dir() / "old", s)
+    old = GpuTrainer(runs_dir() / "old", s)
     old.carry, _ = old._call(old.carry)  # learns, so the Adam moments aren't 0
     old.checkpoint()
     n_obs, ctx = old.env.obs_size, old.env.context_size
     cut = slice(n_obs + ctx - 2, n_obs + ctx)  # the new weight slots, before a critic's action
 
     # make it a checkpoint of the old code: no rows for the new context columns
-    like = old._saved()
-    like["key"] = jax.random.key_data(like["key"])
+    like = saved_part(old.carry)
     paths = jax.tree_util.tree_flatten_with_path(like)[0]
-    leaves = JaxTrainer._leaves(runs_dir() / "old" / "checkpoint")
+    leaves = read_arrays(runs_dir() / "old" / "checkpoint")
     narrow = []
     for (path, _), leaf in zip(paths, leaves, strict=True):
         if first_kernel(jax.tree_util.keystr(path)):
@@ -358,7 +358,7 @@ def test_old_checkpoints_resume_and_seed_new_runs(tmp_path, monkeypatch) -> None
     np.savez(runs_dir() / "old" / "checkpoint" / "state.npz", *narrow)
     narrow_sac = jax.tree.unflatten(jax.tree.structure(like), narrow)["sac"]
 
-    resumed = JaxTrainer(runs_dir() / "old")
+    resumed = GpuTrainer(runs_dir() / "old")
     st = resumed.carry["sac"]
     x_old = np.random.default_rng(0).normal(size=(6, n_obs + ctx - 2)).astype(np.float32)
     x_new = np.insert(x_old, [n_obs + ctx - 2] * 2, 0.0, axis=1)  # the env's new zeros
@@ -380,7 +380,7 @@ def test_old_checkpoints_resume_and_seed_new_runs(tmp_path, monkeypatch) -> None
 
     # a new run from the old JAX run: its networks, fresh everything else
     comfort = small_jax_run(init_from="old", seed=1)
-    warm = JaxTrainer(runs_dir() / "comfort", comfort)
+    warm = GpuTrainer(runs_dir() / "comfort", comfort)
     w = warm.carry["sac"]
     assert warm.transitions == 0 and int(w.actor_opt[1][0].count) == 0
     assert np.asarray(mlp(w.actor, x_new)) == pytest.approx(actor_out, abs=1e-6)
@@ -389,7 +389,7 @@ def test_old_checkpoints_resume_and_seed_new_runs(tmp_path, monkeypatch) -> None
     # and from a Keras run saved with the old context
     racer = Player(n_obs, ctx - 2, s.sac.replace(replay_size=10, batch_size=1), seed=3)
     racer.save_state(runs_dir() / "keras" / "checkpoint")
-    from_keras = JaxTrainer(runs_dir() / "k2", small_jax_run(init_from="keras"))
+    from_keras = GpuTrainer(runs_dir() / "k2", small_jax_run(init_from="keras"))
     k = from_keras.carry["sac"]
     want = racer.actor(x_old).numpy()
     assert np.asarray(mlp(k.actor, x_new)) == pytest.approx(want, abs=1e-5)
@@ -404,9 +404,9 @@ def test_obstacles_are_seen_and_hit_as_in_the_numpy_env() -> None:
     ref = BatchedEnv(Car.builtin(), track, s, seed=0)
     ref.reset()
     assert len(ref.discs) > 0
-    env = JaxEnv(Car.builtin(), [track], s, 8)
+    env = GpuEnv(Car.builtin(), [track], s, 8)
     c = as_cars(ref, slots=len(ref.discs) + 2)
-    assert np.asarray(env.lidar(c)) == pytest.approx(ref.scan, abs=2e-3)
+    assert np.asarray(env.lidar(c)) == pytest.approx(ref.senses.scan, abs=2e-3)
     # put each car where an obstacle stands: both envs measure the same overlap
     on = np.resize(np.arange(len(ref.discs)), 8)
     ref.state.x[:], ref.state.y[:] = ref.discs[on, 0], ref.discs[on, 1]
@@ -421,7 +421,7 @@ def test_obstacles_are_seen_and_hit_as_in_the_numpy_env() -> None:
 def test_every_car_starts_clear_of_its_own_obstacles() -> None:
     o = ObstacleSettings(per_10m=2.0)
     s = EnvSettings(cars=64, obstacles=o)
-    env = JaxEnv(Car.builtin(), TrackPool(2, seed=3).tracks, s, 64)
+    env = GpuEnv(Car.builtin(), TrackPool(2, seed=3).tracks, s, 64)
     c, _ = env.reset(jax.random.key(0))
     d = np.asarray(c.discs)
     real = d[..., 2] > 0

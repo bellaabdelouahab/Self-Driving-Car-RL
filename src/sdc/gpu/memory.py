@@ -30,7 +30,7 @@ def init(key: jax.Array, inputs: int, units: int) -> Weights:
 
 
 def step(p: Weights, h: jax.Array, c: jax.Array, felt: jax.Array) -> tuple[jax.Array, jax.Array]:
-    """`agents.memory.lstm_step`."""
+    """`drivers.memory.lstm_step`."""
     z = (felt * FEEL_SCALE) @ p["wx"] + h @ p["wh"] + p["b"]
     keep_new, keep_old, new, show = jnp.split(z, 4, axis=-1)
     c = jax.nn.sigmoid(keep_old) * c + jax.nn.sigmoid(keep_new) * jnp.tanh(new)

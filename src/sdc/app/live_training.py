@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from sdc.training.trainer import TrainSettings
+    from sdc.training.settings import TrainSettings
 
 Message = tuple[str, dict[str, Any]]
 
@@ -44,7 +44,8 @@ def _work(
         return float(speed.value)
 
     try:
-        from sdc.training.trainer import Trainer, TrainSettings
+        from sdc.training.settings import TrainSettings
+        from sdc.training.trainer import Trainer
 
         base = TrainSettings.from_dict(settings) if settings else TrainSettings()
         env = overrides.pop("env", None)  # changes to the env settings, e.g. the rewards

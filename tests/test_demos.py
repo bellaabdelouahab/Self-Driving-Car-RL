@@ -10,7 +10,8 @@ from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv
 from sdc.simulator.settings import EnvSettings
 from sdc.simulator.track import Track, TrackSpec
 from sdc.training.demos import DemoRecorder, load_demos, nearest_action
-from sdc.training.trainer import Trainer, TrainSettings
+from sdc.training.settings import TrainSettings
+from sdc.training.trainer import Trainer
 from test_ddqn import tiny_run
 
 

@@ -1,14 +1,15 @@
-"""Soft Actor-Critic (Haarnoja et al., 2018, with automatic entropy tuning), all in one file.
+"""SAC: a driver that steers smoothly instead of picking from a list, and the one we use most.
 
-Continuous steering, throttle and handbrake. The actor outputs a Gaussian per control, squashed
-by tanh into [-1, 1] (paper appendix C). Two critics, each with a slowly following target copy
-(tau), and the smaller of the two targets is used, against overestimation (eq. 5 with the
-clipped double-Q of TD3):
+It has two kinds of network. The actor looks at what the car sees and answers with steering,
+throttle and handbrake. The critics score what the actor does: the reward they expect from now
+on. The actor learns to do what the critics score highest, and the critics learn from what
+really happened:
 
-    y = r + gamma * (min_i Q_target_i(s', a') - alpha * log pi(a'|s'))    a' ~ pi(s')
+    score = reward + gamma x (score of the next action + alpha x how unsure the actor was)
 
-The actor maximises min_i Q_i(s, a) - alpha * log pi(a|s), and alpha is tuned so the policy's
-entropy stays near -(number of controls) (eq. 17-18).
+The bonus for being unsure makes it keep trying things; `alpha` sets how much that counts and
+tunes itself. Two critics, of which the lower score counts, keep it from believing lucky
+guesses. From Haarnoja et al., 2018 (equations 5, 17 and 18, appendix C).
 """
 
 from __future__ import annotations
@@ -26,9 +27,9 @@ import numpy as np
 import tensorflow as tf
 
 from sdc.drivers.base import Transitions, WeightSampler, relabel
-from sdc.drivers.networks import fit, load_model_weights, load_weights, mlp, widen_columns
+from sdc.drivers.networks import fit, load_model_weights, load_weights, mlp
+from sdc.drivers.replay import Replay
 from sdc.settings import Migrations, Settings, SettingsError
-from sdc.simulator import rewards
 
 CONTROLS = 3  # steer, throttle, handbrake
 LOG_STD_MIN, LOG_STD_MAX = -5.0, 2.0
@@ -87,47 +88,6 @@ def from_env(controls: np.ndarray, rest: str = "off") -> np.ndarray:
     return out
 
 
-class Replay:
-    """Fixed-size ring buffer, rewards kept as separate terms so they can be re-weighted."""
-
-    _fields = ("obs", "next_obs", "context", "action", "terms", "terminated")
-
-    def __init__(self, capacity: int, obs_size: int, context_size: int) -> None:
-        self.capacity, self.size, self.next = capacity, 0, 0
-        self.obs = np.zeros((capacity, obs_size), np.float32)
-        self.next_obs = np.zeros((capacity, obs_size), np.float32)
-        self.context = np.zeros((capacity, context_size), np.float32)
-        self.action = np.zeros((capacity, CONTROLS), np.float32)
-        self.terms = np.zeros((capacity, len(rewards.TERMS)), np.float32)
-        self.terminated = np.zeros(capacity, np.float32)
-
-    def add(self, batch: Transitions) -> None:
-        rows = (self.next + np.arange(len(batch.action))) % self.capacity
-        for f in self._fields:
-            getattr(self, f)[rows] = getattr(batch, f)
-        self.next = int(rows[-1] + 1) % self.capacity
-        self.size = min(self.size + len(rows), self.capacity)
-
-    def sample(self, rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
-        i = rng.integers(self.size, size=n)
-        return {f: getattr(self, f)[i] for f in self._fields}
-
-    def save(self, path: Path) -> None:
-        if self.size < self.capacity:
-            arrays = {f: getattr(self, f)[: self.size] for f in self._fields}
-        else:
-            arrays = {f: np.roll(getattr(self, f), -self.next, axis=0) for f in self._fields}
-        np.savez(path, **arrays)
-
-    def load(self, path: Path) -> None:
-        with np.load(path) as data:
-            n = min(len(data["action"]), self.capacity)
-            for f in self._fields:  # older runs: a narrower context, fewer reward terms
-                target = getattr(self, f)
-                target[:n] = widen_columns(data[f][-n:], target.shape[-1])
-        self.size, self.next = n, n % self.capacity
-
-
 class SAC:
     STATS: tuple[str, ...] = ("loss", "q", "entropy", "alpha")
 
@@ -158,7 +118,7 @@ class SAC:
         self.actor_opt.build(self.actor.trainable_variables)
         self.critic_opt.build(self.critic_vars)
         self.alpha_opt.build([self.log_alpha])
-        self.replay = Replay(s.replay_size, obs_size, context_size)
+        self.replay = Replay(s.replay_size, obs_size, context_size, CONTROLS)
         self.transitions = 0
         self.updates = 0
 
@@ -189,7 +149,9 @@ class SAC:
         log_prob = tf.reduce_sum(gauss - tf.math.log(1 - a**2 + 1e-6), axis=-1)
         return a, log_prob
 
-    def act(self, obs: np.ndarray, context: np.ndarray, deterministic: bool = False) -> Any:
+    def choose_action(
+        self, obs: np.ndarray, context: np.ndarray, deterministic: bool = False
+    ) -> Any:
         """Squashed actions in [-1, 1], (cars, 3). Random until learning starts."""
         if not deterministic and not self.ready():
             return self.rng.uniform(-1, 1, (len(obs), CONTROLS)).astype(np.float32)
@@ -197,16 +159,16 @@ class SAC:
         x = tf.constant(np.hstack([obs, context[:, : self.context_size]]), tf.float32)
         return (self._mean(x) if deterministic else self._sample(x)).numpy()
 
-    def env_actions(self, action: np.ndarray) -> np.ndarray:
+    def to_controls(self, action: np.ndarray) -> np.ndarray:
         return to_env(action, self.settings.handbrake_rest)
 
     # --- learning ---
 
-    def add(self, batch: Transitions) -> None:
+    def remember(self, batch: Transitions) -> None:
         self.transitions += len(batch.action)
         self.replay.add(batch)
 
-    def add_demos(self, batch: Transitions) -> None:
+    def remember_demos(self, batch: Transitions) -> None:
         """Recorded drives (stored as discrete action indices) into replay as controls."""
         from sdc.simulator.env import DISCRETE_ACTIONS
 
@@ -222,7 +184,7 @@ class SAC:
     def ready(self) -> bool:
         return self.replay.size >= max(self.settings.learning_starts, self.settings.batch_size)
 
-    def update(self, weights: WeightSampler, steps: int = 1) -> dict[str, float]:
+    def learn(self, weights: WeightSampler, steps: int = 1) -> dict[str, float]:
         s = self.settings
         n = steps * s.batch_size
         b = self.replay.sample(self.rng, n)

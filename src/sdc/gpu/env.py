@@ -51,7 +51,7 @@ class Step(NamedTuple):
     episode_laps: jax.Array  # the same in laps of its track
 
 
-class JaxEnv:
+class GpuEnv:
     """Static settings and device arrays; `reset` and `step` are pure and jit-compile."""
 
     def __init__(

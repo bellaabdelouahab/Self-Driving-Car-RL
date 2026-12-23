@@ -127,7 +127,8 @@ def test_the_guard_brakes_as_hard_as_the_stop_needs():
 
 def test_a_shielded_run_trains_and_resumes(tmp_path):
     from sdc.drivers.sac import SACSettings
-    from sdc.training.trainer import Trainer, TrainSettings
+    from sdc.training.settings import TrainSettings
+    from sdc.training.trainer import Trainer
 
     settings = TrainSettings(
         algorithm="sac",
