@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
@@ -25,7 +26,7 @@ from sdc.app.props import (
     walking_frame,
 )
 from sdc.app.scene import Scene
-from sdc.app.themes import Theme, bake
+from sdc.app.themes import Baked, Theme, bake
 from sdc.app.widgets import ACCENT
 from sdc.simulator.car import Car
 from sdc.simulator.env import BatchedEnv
@@ -34,6 +35,7 @@ from sdc.simulator.track import Track
 
 BEAM = (80, 220, 255)
 SHADOWS = pyglet.graphics.Group(order=0)  # obstacle shadows, under every obstacle
+SKETCH_PIXELS = 400_000  # a rough picture of a new track, shown until the sharp one is painted
 TRACK_CACHE = 8  # track images kept, so going back to one doesn't redraw it
 
 
@@ -80,6 +82,8 @@ class WorldView:
         self.show_sensors = True
         # track image by (track, theme, slippery patches): texture, origin, metres per pixel
         self.track_images: dict[tuple[str, ...], tuple[Any, np.ndarray, float]] = {}
+        self.painter = ThreadPoolExecutor(1, thread_name_prefix="painter")
+        self.painting: tuple[tuple[str, ...], Future[Baked]] | None = None
         self.track_batch = pyglet.graphics.Batch()
         self.prop_batch = pyglet.graphics.Batch()
         self.props: list[tuple[pyglet.sprite.Sprite, pyglet.sprite.Sprite]] = []  # shadow, prop
@@ -106,16 +110,33 @@ class WorldView:
         self.cars = []
 
     def use_track(self, track: Track, patches: Array) -> None:
-        """Paint the track once, with its slippery patches; every frame just shows the picture."""
+        """Show the track with its slippery patches. It is painted once, in the background,
+        since a big one takes seconds; until then a rough sketch of it shows."""
         r, g, b = (c / 255 for c in self.theme.background)
         pyglet.gl.glClearColor(r, g, b, 1.0)
+        if self.painting is not None:
+            self.painting[1].cancel()
+            self.painting = None
         key = (track.spec.content_hash(), self.theme.name, patches.tobytes().hex())
-        if key not in self.track_images:
-            baked = bake(track, self.theme, patches)
-            self.track_images[key] = (mipmapped(baked.rgba), baked.origin, baked.pixel)
-            while len(self.track_images) > TRACK_CACHE:
-                self.track_images.pop(next(iter(self.track_images)))
-        texture, origin, pixel = self.track_images[key]
+        if key in self.track_images:
+            self._show_road(*self.track_images[key])
+            return
+        sketch = bake(track, self.theme, patches, SKETCH_PIXELS)
+        self._show_road(mipmapped(sketch.rgba), sketch.origin, sketch.pixel)
+        self.painting = key, self.painter.submit(bake, track, self.theme, patches)
+
+    def _take_painting(self) -> None:
+        """Swap the sketch for the sharp picture once it's painted."""
+        if self.painting is None or not self.painting[1].done():
+            return
+        key, painted = self.painting[0], self.painting[1].result()
+        self.painting = None
+        self.track_images[key] = (mipmapped(painted.rgba), painted.origin, painted.pixel)
+        while len(self.track_images) > TRACK_CACHE:
+            self.track_images.pop(next(iter(self.track_images)))
+        self._show_road(*self.track_images[key])
+
+    def _show_road(self, texture: Any, origin: np.ndarray, pixel: float) -> None:
         self.track_batch = pyglet.graphics.Batch()
         self.road = pyglet.sprite.Sprite(texture, batch=self.track_batch)
         self.road.position = (float(origin[0]), float(origin[1]), 0)
@@ -130,6 +151,7 @@ class WorldView:
         self, window: Any, scene: Scene, focus: int, camera: Camera, env: BatchedEnv | None
     ) -> None:
         """`env` is where the obstacles are, when the cars on show are in it."""
+        self._take_painting()
         window.view = metres_to_pixels(camera, window.width, window.height)
         self.track_batch.draw()
         self._draw_obstacles(env)

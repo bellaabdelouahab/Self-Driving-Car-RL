@@ -154,28 +154,26 @@ def catmull_rom(
         ctrl = np.vstack([2 * p[0] - p[1], p, 2 * p[-1] - p[-2]])
         n_segments = len(p) - 1
 
-    u = np.arange(samples_per_segment) / samples_per_segment
-    curve = [_catmull_rom_segment(ctrl[i : i + 4], u, alpha) for i in range(n_segments)]
-    if not closed:
-        curve.append(p[-1:])
-    return np.vstack(curve)
-
-
-def _catmull_rom_segment(ctrl: Array, u: Array, alpha: float) -> Array:
-    # Barry-Goldman pyramid for the piece between ctrl[1] and ctrl[2]
-    p0, p1, p2, p3 = ctrl
-    t0 = 0.0
-    t1 = t0 + max(float(np.linalg.norm(p1 - p0)) ** alpha, EPS)
-    t2 = t1 + max(float(np.linalg.norm(p2 - p1)) ** alpha, EPS)
-    t3 = t2 + max(float(np.linalg.norm(p3 - p2)) ** alpha, EPS)
-    t = (t1 + u * (t2 - t1))[:, None]
+    # every piece runs from its second to its third control point (Barry-Goldman pyramid)
+    p0, p1, p2, p3 = (ctrl[k : k + n_segments, None] for k in range(4))
+    t0 = np.zeros((n_segments, 1, 1))
+    t1 = t0 + _knot(p0, p1, alpha)
+    t2 = t1 + _knot(p1, p2, alpha)
+    t3 = t2 + _knot(p2, p3, alpha)
+    u = (np.arange(samples_per_segment) / samples_per_segment)[None, :, None]
+    t = t1 + u * (t2 - t1)
 
     a1 = ((t1 - t) * p0 + (t - t0) * p1) / (t1 - t0)
     a2 = ((t2 - t) * p1 + (t - t1) * p2) / (t2 - t1)
     a3 = ((t3 - t) * p2 + (t - t2) * p3) / (t3 - t2)
     b1 = ((t2 - t) * a1 + (t - t0) * a2) / (t2 - t0)
     b2 = ((t3 - t) * a2 + (t - t1) * a3) / (t3 - t1)
-    return ((t2 - t) * b1 + (t - t1) * b2) / (t2 - t1)
+    curve = (((t2 - t) * b1 + (t - t1) * b2) / (t2 - t1)).reshape(-1, 2)
+    return curve if closed else np.vstack([curve, p[-1:]])
+
+
+def _knot(a: Array, b: Array, alpha: float) -> Array:
+    return np.asarray(np.maximum(np.linalg.norm(b - a, axis=-1, keepdims=True) ** alpha, EPS))
 
 
 def tangents(points: npt.ArrayLike, closed: bool) -> Array:

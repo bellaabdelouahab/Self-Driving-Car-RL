@@ -2,7 +2,7 @@
 
 Hold the left button and draw; the right button still pans. Shift+wheel sets the width of
 what comes next, Ctrl+Z / Ctrl+Y undo and redo, L closes the loop from wherever the end is,
-Enter finishes, Esc gives up. Letting go near the start closes the loop too. Near the window
+Enter finishes, Esc gives up. Coming back to the start closes the loop too. Near the window
 edge the view follows the pen.
 """
 
@@ -16,6 +16,7 @@ import numpy as np
 import pyglet
 from pyglet import shapes
 
+from sdc.app.ribbon import Ribbon
 from sdc.app.track_drawing import WIDTH_RANGE, Curve, Stroke
 from sdc.simulator import geometry as geo
 
@@ -29,6 +30,8 @@ OK = (120, 220, 140, 255)
 BAD = (240, 80, 70, 255)
 CENTRE = (120, 170, 255, 160)
 WALL = (230, 230, 230, 255)
+ASPHALT = (84, 86, 90, 255)
+ROAD, PAINT, PEN = (pyglet.graphics.Group(order=k) for k in range(3))  # bottom to top
 
 
 class DrawTool:
@@ -112,9 +115,7 @@ class DrawTool:
         if self.stroke is None or not self.pen:
             return
         self.pen = False
-        self.stroke.pause()
-        if self.stroke.near_start(*self._world(x, y)):
-            self.stroke.close()
+        self.stroke.let_go(*self._world(x, y))
 
     def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> bool:
         if self.stroke is not None:
@@ -168,21 +169,16 @@ class DrawTool:
         self.track_shapes = []
         if curve is None:
             return
-        px = 1 / scale
-        closed = curve.closed
-        lines = [
-            (curve.points, CENTRE, 1.0),
-            (geo.offset(curve.points, curve.widths / 2, closed), WALL, LINE_PX),
-            (geo.offset(curve.points, -curve.widths / 2, closed), WALL, LINE_PX),
+        px, closed = 1 / scale, curve.closed
+        left = geo.offset(curve.points, curve.widths / 2, closed)
+        right = geo.offset(curve.points, -curve.widths / 2, closed)
+        road, paint = {"batch": self.batch, "group": ROAD}, {"batch": self.batch, "group": PAINT}
+        self.track_shapes = [
+            Ribbon(left, right, closed, ASPHALT, **road),
+            Ribbon.line(curve.points, px, closed, CENTRE, **paint),
+            Ribbon.line(left, LINE_PX * px, closed, WALL, **paint),
+            Ribbon.line(right, LINE_PX * px, closed, WALL, **paint),
         ]
-        for pts, color, thickness in lines:
-            if closed:
-                pts = np.vstack([pts, pts[:1]])
-            self.track_shapes.append(
-                shapes.MultiLine(
-                    *pts.tolist(), thickness=thickness * px, color=color, batch=self.batch
-                )
-            )
 
     def _build_pen(self, s: Stroke, scale: float) -> None:
         # cheap, so redone every frame: where the pen is, how wide, and whether it may go there
@@ -197,7 +193,7 @@ class DrawTool:
             self.pen_shapes.append(self._ring(x0, y0, s.widths[0] / 2, thickness, color, scale))
             if s.cursor is not None:
                 (x1, y1), (x2, y2) = s.controls[-1], s.cursor
-                line = shapes.Line(x1, y1, x2, y2, LINE_PX * px, color=BAD, batch=self.batch)
+                line = shapes.Line(x1, y1, x2, y2, LINE_PX * px, BAD, batch=self.batch, group=PEN)
                 self.pen_shapes.append(line)
         if not s.closed:
             color = BAD if s.cursor is not None else OK
@@ -215,5 +211,5 @@ class DrawTool:
     ) -> shapes.Arc:
         segments = max(16, int(2 * math.pi * radius * scale / 6))
         return shapes.Arc(
-            x, y, radius, segments, thickness=thickness, color=color, batch=self.batch
+            x, y, radius, segments, thickness=thickness, color=color, batch=self.batch, group=PEN
         )

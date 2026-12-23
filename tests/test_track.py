@@ -261,3 +261,15 @@ def test_a_ring_bends_all_the_way_round_and_a_straight_nowhere():
     assert Track(ring_spec(radius=2.5)).bend == pytest.approx(1.0)
     assert Track(ring_spec(radius=10.0)).bend == pytest.approx(0.0)
     assert Track(straight_spec()).bend == pytest.approx(0.0)
+
+
+def test_the_distance_map_is_exact():
+    from scipy import ndimage
+
+    from sdc.simulator.track import cells_to
+
+    rng = np.random.default_rng(0)
+    for share in (0.001, 0.05, 0.6):
+        wall = rng.random((70, 110)) < share
+        wall[3, 5] = True
+        assert np.array_equal(cells_to(wall), ndimage.distance_transform_edt(~wall))

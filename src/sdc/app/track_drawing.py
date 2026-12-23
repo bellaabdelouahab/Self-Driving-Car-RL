@@ -4,8 +4,9 @@ The pen leaves control points CONTROL metres apart and steers towards the mouse 
 never turning tighter than the width allows, so bends can't fold the walls. The centre line is
 a Catmull-Rom curve through the controls, resampled to SPACING; that smoothed line is checked
 for running into another part of the track. The pen goes as far as it can, and if it has boxed
-itself in it takes back a few metres and goes round. Closing joins the end to the start along a
-curve, redrawing the end if the join would otherwise bend too tight.
+itself in it takes back a few metres and goes round. Coming back to the start closes the loop.
+Closing looks for a road from the end to the start that a car could drive, and may redraw a few
+metres at either end to find one.
 """
 
 from __future__ import annotations
@@ -28,7 +29,8 @@ TURN_MARGIN = 1.6  # the pen's tightest bend, relative to the fold limit of half
 MAX_STEPS = 400  # pen steps per mouse move
 LAZY = 1.2  # metres the pen trails the mouse, which smooths out a shaky hand
 BACKTRACK = 6  # control points the pen may take back to get out of a dead end
-CLOSE_TRIM = 10.0  # metres of the end that closing may redraw to find a smooth join
+CLOSE_TRIM = 12.0  # metres that closing may redraw at each end to find a smooth join
+CLOSE_REACH = 2.5  # letting go this many times further out than `near_start` still closes
 
 
 @dataclass
@@ -49,6 +51,8 @@ class Stroke:
     close_error: str = ""  # why the last close() didn't work
     checkpoints: list[int] = field(default_factory=lambda: [0])  # control counts to undo to
     redo_stack: list[tuple[list[tuple[float, float]], list[float]]] = field(default_factory=list)
+    before_closing: tuple[list[tuple[float, float]], list[float]] | None = None
+    _back: bool = False  # the mouse is at the start, and closing was already tried
     _rested_at: float = 0.0
     _moved_at: float = 0.0
 
@@ -65,12 +69,15 @@ class Stroke:
         of a fold. Only running into the track stops it; it goes as far as it can.
         """
         if self.closed:
-            return False
+            return True
         p = (float(x), float(y))
         if self.near_start(*p):
-            # back at the start: nothing more to draw, close() joins it
             self.cursor, self.problems = None, []
+            if not self._back:
+                self._back = True
+                self.close()
             return True
+        self._back = False
         if not self.controls:
             self.controls, self.widths = [p], [self.width]
             self._moved_at = now
@@ -166,74 +173,70 @@ class Stroke:
         tail = self.controls[max(count - 1, 0) :]
         return geo.total_length(np.array(tail), closed=False) if len(tail) > 1 else 0.0
 
-    def near_start(self, x: float, y: float) -> bool:
+    def near_start(self, x: float, y: float, reach: float = 1.0) -> bool:
         """Close enough to the start to join it, after a loop long enough to drive."""
-        if len(self.controls) < 3 or self.length_since(0) < MIN_CLOSED_LENGTH:
+        if len(self.controls) < 3 or self.length_since(0) < MIN_CLOSED_LENGTH * reach:
             return False
         snap = self.widths[0] + OVERLAP_MARGIN + CONTROL  # before the walls would touch
-        return bool(np.hypot(x - self.controls[0][0], y - self.controls[0][1]) < snap)
+        return math.hypot(x - self.controls[0][0], y - self.controls[0][1]) < snap * reach
+
+    def let_go(self, x: float, y: float) -> None:
+        """The button was released. Stopping a little short of the start still closes the loop."""
+        self.pause()
+        if not self.closed and self.near_start(x, y, CLOSE_REACH) and not self.close():
+            self.close_error = ""  # they may not have meant to
 
     def close(self) -> bool:
-        """Join the end to the start from wherever the end is.
+        """Join the end to the start, from wherever the end is.
 
-        The join is a curve leaving the end and meeting the start in their own directions. If
-        that bends too tight, the last few metres are redrawn as part of a longer, gentler join.
+        Each try gives up a bit more of the drawing at one end or both, so the first join that
+        works keeps the most of it.
         """
         self.close_error = ""
         if self.closed:
-            return False
-        if self.length_since(0) < MIN_CLOSED_LENGTH:
+            return True
+        length = self.length_since(0)
+        if length < MIN_CLOSED_LENGTH:
             self.close_error = f"too short to close: a loop needs {MIN_CLOSED_LENGTH:.0f} m"
             return False
-        trim = 0
-        while len(self.controls) - trim >= 4 and trim * CONTROL <= CLOSE_TRIM:
-            joined = None
-            for swing in (1.0, 1.6, 2.2):  # wider swings make room for a sharper change
-                joined = joined or self._join(len(self.controls) - trim, swing)
+        most = int(min(CLOSE_TRIM, length / 4) / CONTROL)
+        cuts = [(end, start) for end in range(0, most + 1, 2) for start in range(0, most + 1, 2)]
+        for end, start in sorted(cuts, key=lambda cut: (sum(cut), cut[1])):
+            joined = self._join(end, start)
             if joined is not None:
+                self.before_closing = (self.controls, self.widths)
                 self.controls, self.widths = joined
                 self.closed, self.problems, self.cursor = True, [], None
-                self.checkpoints.append(len(self.controls))
+                self.redo_stack.clear()
                 return True
-            trim += 1
-        kinds = {p.kind for p in self.problems}
-        self.close_error = (
-            "can't close: the join would cross the track"
-            if "overlap" in kinds
-            else "can't close: come back more in line with the start"
-        )
+        self.close_error = "can't close: there's no room for a road back to the start"
         return False
 
-    def _join(
-        self, keep: int, swing: float = 1.0
-    ) -> tuple[list[tuple[float, float]], list[float]] | None:
-        controls, widths = self.controls[:keep], self.widths[:keep]
-        if self.near_start(*controls[-1]) and keep == len(self.controls):
-            controls, widths = controls[:-1], widths[:-1]  # it sits on the start already
-        ctrl = np.array(controls)
-        last, first = ctrl[-1], ctrl[0]
-        gap = float(np.hypot(*(first - last)))
-        out_dir, in_dir = unit(ctrl[-1] - ctrl[-2]), unit(ctrl[1] - ctrl[0])
-        reach = gap * swing
-        steps = math.ceil(gap * (1 + swing) / 2 / CONTROL)  # roughly the curve's length
-        bridge = [
-            hermite(last, out_dir * reach, first, in_dir * reach, k / steps)
-            for k in range(1, steps)
-        ]
-        controls = controls + [(float(a), float(b)) for a, b in bridge]
-        widths = widths + [widths[-1]] * len(bridge)
-        curve = smooth(controls, widths, closed=True)
-        if curve is None:
+    def _join(self, end: int, start: int) -> tuple[list[tuple[float, float]], list[float]] | None:
+        """The closed track without its last `end` and first `start` controls, if one fits."""
+        controls = self.controls[start : len(self.controls) - end]
+        widths = self.widths[start : len(self.widths) - end]
+        if len(controls) < 4:
             return None
-        self.problems = find_problems(curve.points, curve.widths, closed=True)
-        return None if self.problems else (controls, widths)
+        line = np.array(controls)
+        out, home = line[-1] - line[-2], line[1] - line[0]
+        radius = max(widths[-1], widths[0]) / 2 * TURN_MARGIN
+        for road in roads_between(line[-1], out, line[0], home, radius):
+            bridge = [(float(x), float(y)) for x, y in road]
+            wide = np.linspace(widths[-1], widths[0], len(bridge) + 2)[1:-1]
+            all_widths = widths + [float(w) for w in wide]
+            curve = smooth(controls + bridge, all_widths, closed=True)
+            if curve and not find_problems(curve.points, curve.widths, closed=True):
+                return controls + bridge, all_widths
+        return None
 
     # --- undo ---
 
     def undo(self) -> bool:
         """Back to the previous pause (or 2 m back). Undoing a closed loop reopens it."""
-        if self.closed:
-            self.closed = False
+        if self.closed and self.before_closing is not None:
+            self.controls, self.widths = self.before_closing
+            self.closed, self._back = False, True
             return True
         if not self.controls:
             return False
@@ -290,15 +293,54 @@ def unit(v: np.ndarray) -> np.ndarray:
     return v / max(float(np.hypot(*v)), 1e-9)
 
 
-def hermite(p0: np.ndarray, m0: np.ndarray, p1: np.ndarray, m1: np.ndarray, t: float) -> np.ndarray:
-    """Cubic from p0 to p1 leaving along m0 and arriving along m1."""
-    t2, t3 = t * t, t * t * t
-    return (
-        (2 * t3 - 3 * t2 + 1) * p0
-        + (t3 - 2 * t2 + t) * m0
-        + (-2 * t3 + 3 * t2) * p1
-        + (t3 - t2) * m1
+def roads_between(
+    a: np.ndarray, leaving: np.ndarray, b: np.ndarray, arriving: np.ndarray, radius: float
+) -> list[np.ndarray]:
+    """Ways to drive from `a` to `b`, shortest first, as points CONTROL apart without the ends.
+
+    Leaves and arrives in the given directions. First a gentle curve, which looks best where it
+    fits. Then a turn, a straight and a turn, the shortest way for a car (a Dubins path).
+    """
+    gap = float(np.hypot(*(b - a)))
+    steps = max(2, round(1.1 * gap / CONTROL))
+    t = (np.arange(1, steps) / steps)[:, None]
+    gentle = (
+        (2 * t**3 - 3 * t**2 + 1) * a
+        + (t**3 - 2 * t**2 + t) * gap * unit(leaving)
+        + (3 * t**2 - 2 * t**3) * b
+        + (t**3 - t**2) * gap * unit(arriving)
     )
+    found = []
+    from_yaw, to_yaw = (math.atan2(d[1], d[0]) for d in (leaving, arriving))
+    for first in (1, -1):  # turning left or right
+        for second in (1, -1):
+            c1 = a + first * radius * np.array([-math.sin(from_yaw), math.cos(from_yaw)])
+            c2 = b + second * radius * np.array([-math.sin(to_yaw), math.cos(to_yaw)])
+            apart = float(np.hypot(*(c2 - c1)))
+            if first != second and apart < 2 * radius:
+                continue  # the two circles overlap: no straight crosses between them
+            yaw = math.atan2(*(c2 - c1)[::-1])
+            if first != second:
+                yaw += first * math.asin(2 * radius / apart)
+                apart = math.sqrt(apart**2 - 4 * radius**2)
+            turn1 = first * ((first * (yaw - from_yaw)) % (2 * math.pi))
+            turn2 = second * ((second * (to_yaw - yaw)) % (2 * math.pi))
+            found.append((radius * (abs(turn1) + abs(turn2)) + apart, turn1, apart, turn2))
+    roads = [gentle]
+    for length, turn1, straight, turn2 in sorted(found):
+        steps = max(2, round(length / CONTROL))
+        along = np.arange(1, steps) * length / steps
+        arc1, arc2 = radius * abs(turn1), radius * abs(turn2)
+        # drive it in small steps, adding up where each one goes
+        fine = np.linspace(0, length, 8 * steps + 1)
+        middle = (fine[1:] + fine[:-1]) / 2
+        turned1 = np.clip(middle / max(arc1, 1e-9), 0, 1)
+        turned2 = np.clip((middle - arc1 - straight) / max(arc2, 1e-9), 0, 1)
+        heading = from_yaw + turn1 * turned1 + turn2 * turned2
+        moves = np.column_stack([np.cos(heading), np.sin(heading)]) * length / (8 * steps)
+        path = np.vstack([a, a + np.cumsum(moves, axis=0)])
+        roads.append(np.column_stack([np.interp(along, fine, path[:, k]) for k in (0, 1)]))
+    return roads
 
 
 def smooth(controls: list[tuple[float, float]], widths: list[float], closed: bool) -> Curve | None:

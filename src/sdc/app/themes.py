@@ -222,13 +222,18 @@ def _mix(base: np.ndarray, colour: object, alpha: np.ndarray) -> None:
 # --- baking ---------------------------------------------------------------------
 
 
-def bake(track: Track, theme: Theme | str = DEFAULT, patches: Array | None = None) -> Baked:
+def bake(
+    track: Track,
+    theme: Theme | str = DEFAULT,
+    patches: Array | None = None,
+    max_pixels: int = MAX_PIXELS,
+) -> Baked:
     """The track, its surroundings and its low-grip patches as one image."""
     t = get_theme(theme) if isinstance(theme, str) else theme
     walls = np.vstack([track.left_wall, track.right_wall])
     lo = walls.min(axis=0) - MARGIN
     hi = walls.max(axis=0) + MARGIN
-    px = max(PIXEL, math.sqrt(float(np.prod(hi - lo)) / MAX_PIXELS))
+    px = max(PIXEL, math.sqrt(float(np.prod(hi - lo)) / max_pixels))
     cols, rows = (int(v) for v in np.ceil((hi - lo) / px))
     shape = (rows, cols)
     ys = lo[1] + (np.arange(rows, dtype=np.float32) + 0.5) * px

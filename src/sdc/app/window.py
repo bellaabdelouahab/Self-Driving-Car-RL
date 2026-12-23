@@ -54,7 +54,7 @@ if TYPE_CHECKING:  # TensorFlow takes seconds to load; driving and drawing don't
 
 FOLLOW_ZOOM = 4.0  # zoom used when following starts from further out
 CHASE_VIEW = 15.0  # metres of track the window's height shows when the chase view starts
-NO_LIMIT = 1e6  # seconds: someone driving by hand isn't reset for standing still
+NO_LIMIT = 1e6  # seconds
 MAX_STEP_TIME = 0.012  # seconds of stepping per tick at "max" speed, so the window stays smooth
 
 # what the Track panel can put on the road
@@ -230,6 +230,14 @@ class Window(pyglet.window.Window):
         else:
             self.show_track((self.track_index + 1) % len(self.tracks))
 
+    def pick_track(self, index: int) -> None:
+        if self.training is not None:
+            self.track_status = "stop training to change the track"
+            return
+        self.track_status = ""
+        self.stop_playback()
+        self.show_track(index)
+
     def show_track(self, index: int) -> None:
         if self.training is not None or self.playback is not None or self.draw_tool.active:
             return  # the trainer picks its tracks
@@ -305,9 +313,8 @@ class Window(pyglet.window.Window):
             self.stop_playback()
             self.focus = 0
             self.chase(True)
-            # no reset for standing still or taking your time
-            env = self.env
-            env.settings = env.settings.replace(stall_seconds=NO_LIMIT, episode_seconds=NO_LIMIT)
+            # no reset for standing still
+            self.env.settings = self.env.settings.replace(stall_seconds=NO_LIMIT)
         else:
             self.set_recording(False)
 
@@ -420,6 +427,8 @@ class Window(pyglet.window.Window):
     def _start_here(self) -> None:
         """Put this window's cars at the start of the picked track."""
         self._forget()
+        # training cuts a drive off after a minute; here the car just keeps going
+        self.env.settings = self.env.settings.replace(episode_seconds=NO_LIMIT)
         self.obs = self.env.reset(track=self.tracks[self.track_index])
         self.env.tune(self.tuning)
         self._show(Scene.from_env(self.env, np.zeros(self.env.n)))
