@@ -156,7 +156,7 @@ def test_draws_disturbances() -> None:
     assert (share >= 0.09).all() and (share <= 0.51).all()
     assert 0.35 < hidden[:, 32].mean() < 0.65 and not hidden[:, 35:].any()
     quiet, _ = GpuEnv(Car.builtin(), [track], EnvSettings(), 4).reset(jax.random.key(0))
-    assert (np.asarray(quiet.condition.fault_at) == NEVER).all()
+    assert (np.asarray(quiet.disturb_at) == NEVER).all()
 
 
 def test_actor_exports_to_keras() -> None:
@@ -412,7 +412,7 @@ def test_obstacles_are_seen_and_hit_as_in_the_numpy_env() -> None:
     ref.state.x[:], ref.state.y[:] = ref.discs[on, 0], ref.discs[on, 1]
     from sdc.simulator.collision import clearance
 
-    want = clearance(track, np.asarray(env.outline, np.float64), ref.state, ref.discs)
+    want = clearance(track, np.asarray(env.samples, np.float64), ref.state, ref.discs)
     got = np.asarray(env.clearance(as_cars(ref, slots=len(ref.discs))))
     assert (want <= 0).sum() >= 4  # an obstacle wholly under the car touches no outline point
     assert got == pytest.approx(want, abs=2e-3)
