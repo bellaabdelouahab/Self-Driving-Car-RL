@@ -99,6 +99,8 @@ class BottomMenu:
         self.tabs, self.controls = tabs, list(controls)
         self.buttons = [self._button(i, t) for i, t in enumerate(tabs)]
         self.control_buttons = [PickButton(c.name, c.on_click, c.icon()) for c in self.controls]
+        for control, button in zip(self.controls, self.control_buttons, strict=True):
+            button.set_value(control.value())
         on_right = [t.right for t in tabs] + [True] * len(self.controls)
         # the bar fills its right end inwards, so the last control goes in first
         self.strip = Bar([*self.buttons, *reversed(self.control_buttons)], on_right)
