@@ -143,3 +143,25 @@ def test_cars_are_drawn_between_steps():
     assert half.x[1] == pytest.approx(after.x[1])  # no sweep across the track after a restart
     assert after.since(before, 1.5) is after
     assert after.since(before, -1).x[0] == pytest.approx(before.x[0])
+
+
+def test_a_sliding_car_leaves_marks_and_a_gripping_one_does_not():
+    pytest.importorskip("pyglet")
+    from sdc.app.tyre_marks import TyreMarks
+    from sdc.simulator.car import Car
+
+    try:
+        import pyglet
+
+        pyglet.window.Window(visible=False)
+    except Exception:
+        pytest.skip("no display")
+    marks, p = TyreMarks(), Car.builtin("drift").params()
+    for k in range(10):
+        marks.follow(0.1 * k, 0.0, 0.0, 0.0, p)
+    assert not any(m.opacity for m in marks.marks)
+    for k in range(10, 20):
+        marks.follow(0.1 * k, 0.0, 0.0, 1.0, p)
+    assert sum(m.opacity > 0 for m in marks.marks) == 20  # two wheels, ten steps
+    marks.follow(50.0, 0.0, 0.0, 1.0, p)  # it started again elsewhere: no line across the map
+    assert sum(m.opacity > 0 for m in marks.marks) == 20

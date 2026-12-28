@@ -27,6 +27,7 @@ from sdc.app.props import (
 )
 from sdc.app.scene import Scene
 from sdc.app.themes import Baked, Theme, bake
+from sdc.app.tyre_marks import TyreMarks
 from sdc.app.widgets import ACCENT
 from sdc.simulator.car import Car
 from sdc.simulator.env import BatchedEnv
@@ -86,6 +87,7 @@ class WorldView:
         self.painting: tuple[tuple[str, ...], Future[Baked]] | None = None
         self.track_batch = pyglet.graphics.Batch()
         self.prop_batch = pyglet.graphics.Batch()
+        self.tyre_marks = TyreMarks()
         self.props: list[tuple[pyglet.sprite.Sprite, pyglet.sprite.Sprite]] = []  # shadow, prop
         self.prop_keys: list[tuple[str, int]] = []
         self.prop_textures: dict[tuple[str, int, bool], Any] = {}
@@ -112,6 +114,7 @@ class WorldView:
     def use_track(self, track: Track, patches: Array) -> None:
         """Show the track with its slippery patches. It is painted once, in the background,
         since a big one takes seconds; until then a rough sketch of it shows."""
+        self.tyre_marks.clear()
         r, g, b = (c / 255 for c in self.theme.background)
         pyglet.gl.glClearColor(r, g, b, 1.0)
         if self.painting is not None:
@@ -154,6 +157,10 @@ class WorldView:
         self._take_painting()
         window.view = metres_to_pixels(camera, window.width, window.height)
         self.track_batch.draw()
+        slide = 0.0 if scene.slide is None else float(scene.slide[focus])
+        x, y, yaw = (float(v[focus]) for v in (scene.x, scene.y, scene.yaw))
+        self.tyre_marks.follow(x, y, yaw, slide, self.params)
+        self.tyre_marks.draw()
         self._draw_obstacles(env)
         window.view = Mat4()
         self._match_cars(scene)

@@ -62,7 +62,8 @@ MAX_STEP_TIME = 0.012  # seconds of stepping per tick at "max" speed, so the win
 OBSTACLE_KINDS = (
     ObstacleSettings(),
     ObstacleSettings(per_10m=0.5),
-    ObstacleSettings(per_10m=0.5, speed=(0.3, 1.0), radius=(0.2, 0.3)),
+    # the car is a 1:5 model, so people are too: 0.5 m wide shoulders, walking 1 to 1.7 m/s
+    ObstacleSettings(per_10m=0.6, speed=(0.2, 0.35), radius=(0.05, 0.07), crossing=True),
 )
 
 

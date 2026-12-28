@@ -9,10 +9,21 @@ from typing import Any
 import numpy as np
 
 from sdc.simulator.env import BatchedEnv
+from sdc.simulator.physics import rear_slip_angle
 from sdc.simulator.track import Track
 
 # metres between two drawn steps beyond which a car is taken to have restarted
 MAX_GLIDE = 5.0
+
+
+def tyre_slide(env: BatchedEnv) -> np.ndarray:
+    """How hard each car's rear tyres slide, sideways, spinning or locked: 0 to 1."""
+    st = env.state
+    sideways = (np.degrees(np.abs(rear_slip_angle(st, env.params))) - 7) / 20
+    pace = np.maximum(st.vx, 0.5)
+    turning = (np.abs(st.wheel - pace) / pace - 0.3) / 1.0
+    slide = np.clip(np.maximum(sideways, turning), 0, 1)
+    return np.where(env.car_drift & (st.vx > 0.8), slide, 0.0)
 
 
 @dataclass
@@ -26,6 +37,7 @@ class Scene:
     laps: np.ndarray
     angles: np.ndarray = field(default_factory=lambda: np.zeros(0))  # beam angles, car frame
     mount: tuple[float, float] = (0.0, 0.0)  # LiDAR position on the car
+    slide: np.ndarray | None = None  # how hard each car's rear tyres slide, 0..1, if known
 
     @property
     def n(self) -> int:
@@ -44,6 +56,7 @@ class Scene:
             laps,
             env.senses.lidar.angles,
             env.senses.lidar.mount,
+            tyre_slide(env),
         )
 
     def update(self, frame: dict[str, Any]) -> None:

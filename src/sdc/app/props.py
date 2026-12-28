@@ -196,6 +196,6 @@ def shadow_offset(radius: float) -> tuple[float, float]:
 
 
 def walking_frame(t: float, speed: float, radius: float) -> str:
-    """Which of the two walking pictures to show: steps of about a body width."""
-    stride = max(radius, 0.05) * 1.4
+    """Which of the two walking pictures to show: steps of a bit more than a body width."""
+    stride = radius * 2.4
     return "person" if math.floor(t * speed / stride) % 2 == 0 else "person_b"
