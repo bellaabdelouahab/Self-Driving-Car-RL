@@ -345,6 +345,11 @@ class GpuEnv:
         d = s.drift_reward
         lo, hi = math.radians(d.slip_min_deg), math.radians(d.slip_max_deg)
         controlled = jnp.clip((jnp.abs(rear_slip) - lo) / (hi - lo), 0.0, 1.0)
+        if d.slip_over_deg:
+            over, spun = math.radians(d.slip_over_deg), math.radians(d.spin_deg)
+            controlled = jnp.minimum(
+                controlled, jnp.clip((spun - jnp.abs(rear_slip)) / (spun - over), 0.0, 1.0)
+            )
         drift = d.cap * controlled * jnp.maximum(c.vx, 0.0) * self.agent_dt
         if d.corners_only:
             left, right = tr.bends[c.track, seg].T

@@ -76,6 +76,9 @@ class DriftSettings(Settings):
 
     slip_min_deg: float = 4.0  # below this the rear isn't really sliding
     slip_max_deg: float = 25.0  # full drift credit from here
+    # past this the credit falls again, to nothing at `spin_deg`: too much angle only kills the
+    # speed. 0 = off
+    slip_over_deg: float = 0.0
     cap: float = 1.5  # a full drift pays this many times what clean progress pays
     spin_deg: float = 60.0  # body slip that ends the episode as a crash
     # sliding pays only where the track bends, and costs as much on the straights
@@ -90,6 +93,8 @@ class DriftSettings(Settings):
     def validate(self) -> None:
         if not 0 <= self.slip_min_deg < self.slip_max_deg:
             raise SettingsError("need 0 <= slip_min_deg < slip_max_deg")
+        if self.slip_over_deg and not self.slip_max_deg <= self.slip_over_deg < self.spin_deg:
+            raise SettingsError("need slip_max_deg <= slip_over_deg < spin_deg")
         if self.cap <= 0 or self.spin_deg <= 0:
             raise SettingsError("cap and spin_deg must be positive")
         if self.swing_deg_s < 0:
@@ -115,6 +120,11 @@ def drift_term(
         return np.zeros_like(vx)
     lo, hi = math.radians(s.slip_min_deg), math.radians(s.slip_max_deg)
     controlled = np.clip((np.abs(rear_slip) - lo) / (hi - lo), 0, 1)
+    if s.slip_over_deg:
+        over, spun = math.radians(s.slip_over_deg), math.radians(s.spin_deg)
+        controlled = np.minimum(
+            controlled, np.clip((spun - np.abs(rear_slip)) / (spun - over), 0, 1)
+        )
     term = s.cap * controlled * np.maximum(vx, 0) * dt
     if s.corners_only and bends is not None:
         # turning left, the tail hangs out to the right and the rear slip is positive
