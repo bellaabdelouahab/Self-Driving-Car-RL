@@ -10,6 +10,9 @@ rear can break loose. Drive and brake forces share each tyre's grip with the sid
 pulls the rear wheels back in proportion; once that beats their grip they lock, and a locked
 wheel spends all its grip on friction against the direction it slides in, so the rear swings
 out. Tyres build slip over a relaxation length, and the motor follows the throttle with a lag.
+A car with a `wheel_mass` goes one step further: its rear wheels have a speed of their own. The
+motor spins them up, and the tyres push against the direction they really slide in, spinning
+and sideways together. That is what lets a driver hold and steer a slide with the throttle.
 Below the blend speed, and in reverse, it blends into the grip model, where the slip angles are
 meaningless and the dynamic equations get stiff.
 """
@@ -42,7 +45,7 @@ class CarState:
     drive: Array  # throttle as the motor delivers it, following the command with a lag
     slip_f: Array  # front and rear slip angles the tyres have built up (relaxation), rad
     slip_r: Array
-    wheel: Array  # rear wheel speed as an encoder reads it: 0 while the handbrake locks them
+    wheel: Array  # rear wheel speed at the tyre: 0 locked, above `vx` spinning
 
     @classmethod
     def zeros(cls, n: int) -> CarState:
@@ -222,7 +225,7 @@ DRIFT_ORDER = (
     "lf", "lr", "wheelbase", "mass", "yaw_inertia", "mu", "tyre_b", "tyre_c", "max_steer",
     "max_steer_rate", "max_speed", "max_reverse_speed", "max_accel", "max_brake", "blend_speed",
     "cg_height", "drag", "motor_lag", "handbrake", "relaxation", "width", "load_sensitivity",
-    "drive_front", "brake_front",
+    "drive_front", "brake_front", "wheel_mass", "front_grip",
 )  # fmt: skip
 GRIP = {name: i for i, name in enumerate(GRIP_ORDER)}  # a number's column, by name
 DRIFT = {name: i for i, name in enumerate(DRIFT_ORDER)}
@@ -301,6 +304,7 @@ def _slide(
     max_speed, max_reverse, max_accel, max_brake = p[10], p[11], p[12], p[13]
     cg_height, drag, handbrake_strength = p[15], p[16], p[18]
     width, sensitivity, drive_front, brake_front = p[20], p[21], p[22], p[23]
+    front_grip = p[25]
 
     # what the motor and brakes ask for along the car
     along = accel_along_path(u, drive, 0.0, max_speed, max_reverse, max_accel, max_brake, drag)
@@ -314,7 +318,7 @@ def _slide(
     load_r = max(static_r + shift, 0.1 * mass * GRAVITY)
     # sideways, the outer tyre of each axle takes load from the inner one
     side = mass * u * r * cg_height / (0.85 * width)
-    mu_f = _axle_mu(mu, load_f, static_f, side * lr / wheelbase / 2, sensitivity)
+    mu_f = _axle_mu(mu * front_grip, load_f, static_f, side * lr / wheelbase / 2, sensitivity)
     mu_r = _axle_mu(mu, load_r, static_r, side * lf / wheelbase / 2, sensitivity)
     limit_f, limit_r = mu_f * load_f, mu_r * load_r  # the most each axle can push
 
@@ -358,6 +362,75 @@ def _slide(
     dv = (fy_r + fy_f * c + fx_f * s) / mass - u * r
     dr = (lf * (fy_f * c + fx_f * s) - lr * fy_r) / inertia
     return min(u + du * dt, max_speed), v + dv * dt, r + dr * dt, locked, spin
+
+
+@njit(cache=True)
+def _power_slide(
+    u: float,
+    v: float,
+    r: float,
+    steer: float,
+    drive: float,
+    handbrake: float,
+    slip_f: float,
+    slip_r: float,
+    wheel: float,
+    p: np.ndarray,
+    dt: float,
+) -> tuple[float, float, float, float]:
+    """`_slide` for a car whose rear wheels have a speed of their own, `wheel`. Returns the
+    new forward speed, sideways speed, turning and wheel speed."""
+    lf, lr, wheelbase, mass, inertia = p[0], p[1], p[2], p[3], p[4]
+    mu, tyre_b, tyre_c = p[5], p[6], p[7]
+    max_speed, max_accel, max_brake = p[10], p[12], p[13]
+    cg_height, drag, handbrake_strength = p[15], p[16], p[18]
+    width, sensitivity, brake_front = p[20], p[21], p[23]
+    wheel_mass, front_grip = p[24], p[25]
+
+    # the motor pushes the wheels, not the car, and less the faster they turn
+    push = max(1 - wheel / _free_speed(max_speed, max_accel, drag), 0.0)
+    motor = mass * max_accel * min(max(drive, 0.0), 1.0) * push
+    brake = mass * max_brake * min(max(-drive, 0.0), 1.0)
+
+    # the load on each tyre, as in `_slide`; the tyres can't pass on more than their grip
+    weight = mass * GRAVITY
+    static_f, static_r = weight * lr / wheelbase, weight * lf / wheelbase
+    along = min(max(motor - brake, -mu * weight), mu * weight)
+    shift = along * cg_height / wheelbase
+    load_f = max(static_f - shift, 0.1 * weight)
+    load_r = max(static_r + shift, 0.1 * weight)
+    side = mass * u * r * cg_height / (0.85 * width)
+    mu_f = _axle_mu(mu * front_grip, load_f, static_f, side * lr / wheelbase / 2, sensitivity)
+    mu_r = _axle_mu(mu, load_r, static_r, side * lf / wheelbase / 2, sensitivity)
+
+    # front tyres: they only brake and steer
+    front = load_f / (load_f + load_r) if brake_front < 0 else brake_front
+    limit_f = mu_f * load_f
+    fx_f = max(-brake * front, -limit_f)
+    fy_f = _tyre_force(slip_f, load_f, mu_f, tyre_b, tyre_c)
+    room = math.sqrt(max(limit_f * limit_f - fx_f * fx_f, 0.0))
+    fy_f = min(max(fy_f, -room), room)
+
+    # rear tyres: one force, along the direction the rubber slides over the road
+    pace = max(u, 0.5)
+    slip_x, slip_y = (wheel - u) / pace, math.tan(slip_r)
+    slip = math.hypot(slip_x, slip_y) + 1e-9
+    force = mu_r * load_r * math.sin(tyre_c * math.atan(tyre_b * slip))
+    fx_r, fy_r = force * slip_x / slip, force * slip_y / slip
+
+    # the wheels: the tyre pulls them back to the car's speed, so quickly that the step has to
+    # count on its own effect (`grab`) to stay stable
+    grab = wheel_mass + dt * force / (slip * pace)
+    wheel += dt * (motor - fx_r) / grab
+    stopping = brake * (1 - front) + handbrake * handbrake_strength * mu * static_r
+    wheel = max(wheel - dt * stopping / grab, 0.0)
+
+    c, s = math.cos(steer), math.sin(steer)
+    air = ROLLING_DRAG * u + drag * u * abs(u)
+    du = (fx_r + fx_f * c - fy_f * s) / mass - air + v * r
+    dv = (fy_r + fy_f * c + fx_f * s) / mass - u * r
+    dr = (lf * (fy_f * c + fx_f * s) - lr * fy_r) / inertia
+    return min(u + du * dt, max_speed), v + dv * dt, r + dr * dt, wheel
 
 
 @njit(cache=True)
@@ -407,15 +480,26 @@ def _drift(
 
         # mix in the sliding model: nothing below 0.6 x blend speed or in reverse, all above it
         locked, spin = False, 0.0
+        own_wheels = p[i, 24] > 0
+        rolling = vx[i]
         w = min(max((u - 0.6 * blend) / (0.4 * blend), 0.0), 1.0)
         if w > 0:
-            new_u, new_v, new_r, locked, spin = _slide(
-                u, v, r, steer[i], drive[i], pull, slip_f[i], slip_r[i], p[i], dt
-            )
+            if own_wheels:
+                new_u, new_v, new_r, turning = _power_slide(
+                    u, v, r, steer[i], drive[i], pull, slip_f[i], slip_r[i], wheel[i], p[i], dt
+                )
+                rolling = w * turning + (1 - w) * rolling
+            else:
+                new_u, new_v, new_r, locked, spin = _slide(
+                    u, v, r, steer[i], drive[i], pull, slip_f[i], slip_r[i], p[i], dt
+                )
             vx[i] = w * new_u + (1 - w) * vx[i]
             vy[i] = w * new_v + (1 - w) * vy[i]
             yaw_rate[i] = w * new_r + (1 - w) * yaw_rate[i]
-        wheel[i] = 0.0 if locked else vx[i] * (1 + spin) + spin
+        if own_wheels:
+            wheel[i] = rolling
+        else:
+            wheel[i] = 0.0 if locked else vx[i] * (1 + spin) + spin
 
         # the new speeds move the car
         c, s = math.cos(yaw[i]), math.sin(yaw[i])

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from typing import NamedTuple
 
 import jax
@@ -11,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from sdc.settings import SettingsError
-from sdc.simulator.obstacles import lay_obstacles
+from sdc.simulator.obstacles import PERSON, X, lay_obstacles, lay_people
 from sdc.simulator.settings import EnvSettings
 from sdc.simulator.slippery_patches import patches
 from sdc.simulator.track import Track
@@ -19,6 +20,7 @@ from sdc.simulator.track import Track
 WINDOW = 8  # segments searched each side of a car's last one, as Track.project_many
 LAYOUTS = 64  # obstacle layouts drawn per track; each car drives one of them per episode
 NO_DISC = (1e6, 1e6, 0.0)  # padding: an obstacle nowhere near anything
+NOBODY = tuple(1e6 if i <= X + 1 else 0.0 for i in range(len(PERSON)))  # likewise
 
 
 class Tracks(NamedTuple):
@@ -32,10 +34,11 @@ class Tracks(NamedTuple):
     points: jax.Array  # (T,) centre line points (= segments, closed)
     width: jax.Array  # (T, P)
     heading: jax.Array  # (T, P)
-    bend: jax.Array  # (T, P) `Track.bend`
+    bends: jax.Array  # (T, P, 2) `Track.bends`
     length: jax.Array  # (T,)
     patches: jax.Array  # (T, K, 4) x, y, radius, grip; padding has grip 1
     discs: jax.Array  # (T, LAYOUTS, D, 3) obstacle layouts: x, y, radius; padding is NO_DISC
+    people: jax.Array  # (T, LAYOUTS, D, len(PERSON)) people instead, if they cross the road
 
 
 def stack_tracks(tracks: list[Track], env: EnvSettings, seed: int = 0) -> tuple[Tracks, float]:
@@ -59,17 +62,23 @@ def stack_tracks(tracks: list[Track], env: EnvSettings, seed: int = 0) -> tuple[
     no_patch = np.array([0.0, 0.0, 1.0, 1.0])
     o = env.obstacles
     rng = np.random.default_rng(seed)
-    layouts = [
-        [lay_obstacles(t, round(o.per_10m * t.length / 10), o.radius, rng) for _ in range(LAYOUTS)]
-        if o.per_10m > 0
-        else [np.zeros((0, 3))]
-        for t in tracks
-    ]
-    d = max(1, *(len(a) for bank in layouts for a in bank))
-    discs = np.full((len(tracks), len(layouts[0]), d, 3), NO_DISC)
-    for i, bank in enumerate(layouts):
-        for j, a in enumerate(bank):
-            discs[i, j, : len(a)] = a
+
+    def bank(lay: Callable[[Track, int], np.ndarray], nothing: tuple[float, ...]) -> np.ndarray:
+        """LAYOUTS layouts for every track, padded with `nothing`."""
+        found = [[lay(t, round(o.per_10m * t.length / 10)) for _ in range(LAYOUTS)] for t in tracks]
+        most = max(1, *(len(a) for layouts in found for a in layouts))
+        out = np.full((len(tracks), LAYOUTS, most, len(nothing)), nothing)
+        for i, layouts in enumerate(found):
+            for j, a in enumerate(layouts):
+                out[i, j, : len(a)] = a
+        return out
+
+    discs = np.full((len(tracks), 1, 1, 3), NO_DISC)
+    people = np.zeros((len(tracks), 1, 0, len(PERSON)))
+    if o.per_10m > 0 and o.crossing:
+        people = bank(lambda t, k: lay_people(t, k, o, rng), NOBODY)
+    elif o.per_10m > 0:
+        discs = bank(lambda t, k: lay_obstacles(t, k, o.radius, rng), NO_DISC)
     return (
         Tracks(
             sdf=jnp.asarray(np.stack([pad(t.sdf, (rows, cols)) for t in tracks])),
@@ -80,12 +89,13 @@ def stack_tracks(tracks: list[Track], env: EnvSettings, seed: int = 0) -> tuple[
             points=jnp.asarray([len(t.centerline) for t in tracks]),
             width=jnp.asarray(np.stack([pad(t.width, (points,), 1.0) for t in tracks])),
             heading=jnp.asarray(np.stack([pad(t.headings, (points,)) for t in tracks])),
-            bend=jnp.asarray(np.stack([pad(t.bend, (points,)) for t in tracks])),
+            bends=jnp.asarray(np.stack([pad(t.bends, (points, 2)) for t in tracks])),
             length=jnp.asarray([t.length for t in tracks]),
             patches=jnp.asarray(
                 np.stack([np.vstack([p, np.tile(no_patch, (k - len(p), 1))]) for p in found])
             ),
             discs=jnp.asarray(discs),
+            people=jnp.asarray(people),
         ),
         res.pop(),
     )
@@ -117,6 +127,8 @@ def world_at(
     points (cars, ...)."""
     d = sdf_at(tr, res, t, x, y)
     o = discs.reshape(discs.shape[:1] + (1,) * (x.ndim - 1) + discs.shape[1:])
+    if not discs.shape[1]:
+        return d
     e = jnp.hypot(x[..., None] - o[..., 0], y[..., None] - o[..., 1]) - o[..., 2]
     return jnp.minimum(d, e.min(axis=-1))
 

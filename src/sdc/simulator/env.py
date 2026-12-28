@@ -20,7 +20,16 @@ from sdc.simulator.car import Car
 from sdc.simulator.car_condition import CarCondition, Tuning
 from sdc.simulator.collision import clearance, outline_samples
 from sdc.simulator.geometry import Array
-from sdc.simulator.obstacles import headings, lay_obstacles, walk
+from sdc.simulator.obstacles import (
+    PERSON,
+    car_coming,
+    cross,
+    headings,
+    lay_obstacles,
+    lay_people,
+    walk,
+    where_people_are,
+)
 from sdc.simulator.physics import (
     DRIFT,
     CarState,
@@ -122,6 +131,7 @@ class BatchedEnv:
         # obstacles: x, y, radius
         self.discs: Array = np.zeros((0, 3))
         self.disc_velocity: Array = np.zeros((0, 2))
+        self.people: Array = np.zeros((0, len(PERSON)))  # who they are, if they cross the road
         # what each car is rewarded for, and whether it can slide
         self.car_weights: Array = np.tile(self.weights, (n, 1))
         self.car_drift: np.ndarray = np.full(n, self.settings.drift)
@@ -247,6 +257,11 @@ class BatchedEnv:
         o = self.settings.obstacles
         count = round(o.per_10m * self.track.length / 10)
         cars = np.column_stack([self.state.x, self.state.y])
+        if o.crossing:
+            self.people = lay_people(self.track, count, o, self.rng, cars)
+            self.discs = where_people_are(self.people)
+            self.disc_velocity = np.zeros((len(self.people), 2))
+            return
         self.discs = lay_obstacles(self.track, count, o.radius, self.rng, cars, o.clear)
         self.disc_velocity = headings(o.speed, self.rng, len(self.discs))
 
@@ -303,7 +318,10 @@ class BatchedEnv:
         s = self.settings
         controls = Controls(*applied.T.copy())
         self.condition.spoil(controls, self.steps, self.state.vx)
-        walk(self.track, self.discs, self.disc_velocity, s.obstacles, self.agent_dt, self.rng)
+        if s.obstacles.crossing:
+            self._people_cross()
+        else:
+            walk(self.track, self.discs, self.disc_velocity, s.obstacles, self.agent_dt, self.rng)
 
         drift_physics = self.condition.drift_physics
         if len(self.patches) and self.car_drift.any():  # less grip on a slippery patch
@@ -321,6 +339,24 @@ class BatchedEnv:
                 st.vx[hit] = st.vy[hit] = st.yaw_rate[hit] = 0.0
                 crashed |= hit
         return crashed
+
+    def _people_cross(self) -> None:
+        if not len(self.people):
+            return
+        st, before = self.state, self.discs
+        coming = car_coming(
+            self.people[:, None],
+            self.s,
+            self.direction,
+            st.vx,
+            self.track.length,
+            self.settings.obstacles.look_ahead,
+        ).any(axis=1)
+        nearest = np.hypot(before[:, :1] - st.x, before[:, 1:2] - st.y).argmin(axis=1)
+        cars = (st.x[nearest], st.y[nearest])
+        self.people = cross(self.people, coming, cars, self.agent_dt)
+        self.discs = where_people_are(self.people)
+        self.disc_velocity = (self.discs[:, :2] - before[:, :2]) / self.agent_dt
 
     def _move(self, controls: Controls, drift_physics: Array) -> None:
         """One small step of the physics. Cars that can slide use the drift model, the others
@@ -353,7 +389,7 @@ class BatchedEnv:
     def _renew_obstacles(self) -> None:
         o = self.settings.obstacles
         every = max(1, round(o.every_seconds / self.agent_dt))
-        if o.per_10m > 0 and self.agent_steps % every == 0:
+        if o.per_10m > 0 and not o.crossing and self.agent_steps % every == 0:
             self._lay_obstacles()
 
     def _why_ended(self, crashed: np.ndarray) -> np.ndarray:
@@ -388,12 +424,17 @@ class BatchedEnv:
             s.blend_speed,
             self.agent_dt,
             s.drift_reward,
-            self.track.bend[self.segment],
+            self._corners(),
         )
         terms[:, rewards.WALL] = rewards.wall_term(self.gap, st.vx, s.room, self.agent_dt)
         terms[:, rewards.JERK] = jerk
         terms[:, rewards.G_FORCE] = rewards.g_force_term(self.senses.accel, self.agent_dt)
         return terms
+
+    def _corners(self) -> Array:
+        """How much of a left and of a right corner each car is in, the way it drives."""
+        bends = self.track.bends[self.segment]
+        return np.where(self.direction[:, None] > 0, bends, bends[:, ::-1])
 
     def _look(self, scanning: np.ndarray) -> np.ndarray:
         return self.senses.look(

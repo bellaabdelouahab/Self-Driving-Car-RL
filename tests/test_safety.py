@@ -144,3 +144,58 @@ def test_a_shielded_run_trains_and_resumes(tmp_path):
     )
     Trainer(tmp_path / "run", settings).run()
     assert Trainer(tmp_path / "run").settings.safety == SafetySettings()
+
+
+def test_people_cross_the_road_wait_and_look_first():
+    o = ObstacleSettings(per_10m=1.0, speed=(0.2, 0.35), radius=(0.05, 0.07), crossing=True)
+    track = TrackPool(1, seed=3).tracks[0]
+    env = BatchedEnv(Car.builtin(), track, EnvSettings(cars=1, obstacles=o), seed=0)
+    env.reset()
+    assert len(env.people) >= 3
+    crossed = np.zeros(len(env.people), bool)
+    for _ in range(600):  # thirty seconds, the car standing at its start
+        before = env.discs.copy()
+        env.step(np.zeros((1, 3)))
+        env.stall_time[:] = 0
+        assert np.hypot(*(env.discs - before)[:, :2].T).max() <= 0.35 * env.agent_dt + 1e-9
+        assert (track.distance(env.discs[:, :2]) > env.discs[:, 2]).all()
+        crossed |= env.people[:, 8] > 0
+    assert crossed.all()  # everyone got to an edge and waited there
+
+
+def test_nobody_steps_in_front_of_a_car_or_walks_into_one():
+    from sdc.simulator.obstacles import cross
+
+    # waiting at the low edge, about to go; and halfway over
+    waiting = np.array([[0, 0, 0, 1, -1, 1, -1, 1, 0.01, 0.3, 2.0, 5.0, 0.06]])
+    walking = np.array([[0, 0, 0, 1, -1, 1, 0, 1, 0.0, 0.3, 2.0, 5.0, 0.06]])
+    far, close = (np.array([9.0]), np.array([9.0])), (np.array([0.0]), np.array([0.6]))
+    yes, no = np.array([True]), np.array([False])
+    for _ in range(20):
+        waiting = cross(waiting, yes, far, 0.05)
+    assert waiting[0, 6] == -1  # still there
+    for _ in range(20):
+        waiting = cross(waiting, no, far, 0.05)
+    assert waiting[0, 6] > -0.8
+    assert cross(walking, no, close, 0.05)[0, 6] == 0  # stops short of the car
+    assert cross(walking, no, far, 0.05)[0, 6] > 0
+
+
+def test_a_wide_beam_never_misses_someone_between_two_beams():
+    from sdc.simulator.lidar import Lidar, LidarSettings
+    from sdc.simulator.physics import CarState
+
+    track = TrackPool(1, seed=3).tracks[0]
+    pose = track.pose_at(0.0)
+    car = CarState.zeros(1)
+    car.x[:], car.y[:], car.yaw[:] = pose.x, pose.y, pose.yaw
+    seen = {}
+    for wide in (False, True):
+        s = LidarSettings(noise=0.0, fov_deg=360, front_share=0.5, wide=wide, mount=(0.0, 0.0))
+        lidar = Lidar(s, (0.0, 0.0))
+        assert lidar.half.sum() == pytest.approx(np.pi)  # all the way round, nothing twice
+        free = lidar.scan(track, car)
+        spots = pose.yaw + np.linspace(-0.4, 0.4, 41)
+        near = [np.array([[pose.x + np.cos(a), pose.y + np.sin(a), 0.02]]) for a in spots]
+        seen[wide] = np.mean([(lidar.scan(track, car, discs=d) < free - 0.1).any() for d in near])
+    assert seen[True] == 1 and seen[False] < 0.7

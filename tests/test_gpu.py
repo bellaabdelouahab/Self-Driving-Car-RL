@@ -37,7 +37,7 @@ STATE = ("x", "y", "yaw", "vx", "vy", "yaw_rate", "steer", "drive", "slip_f", "s
 
 def as_cars(ref: BatchedEnv, slots: int = 1) -> Cars:
     st = ref.state
-    discs = np.tile([1e6, 1e6, 0.0], (ref.n, slots, 1))
+    discs = np.tile([1e6, 1e6, 0.0], (ref.n, max(slots, len(ref.discs)), 1))
     discs[:, : len(ref.discs)] = ref.discs
     past = np.zeros((ref.n, 0, ref.frame_size))
     if ref.senses.past:
@@ -62,6 +62,7 @@ def as_cars(ref: BatchedEnv, slots: int = 1) -> Cars:
         hidden=jnp.asarray(ref.condition.hidden),
         grip=jnp.asarray(ref.condition.factors[:, 1], jnp.float32),
         discs=jnp.asarray(discs, jnp.float32),
+        people=jnp.asarray(np.tile(ref.people, (ref.n, 1, 1)), jnp.float32),
         past=jnp.asarray(past, jnp.float32),
     )
 
@@ -138,6 +139,50 @@ def test_steps_like_the_numpy_env(drift: bool, disturbed: bool, grip: bool, hist
         assert obs[live] == pytest.approx(r.obs[live], abs=2e-3)
         assert np.asarray(out.terms) == pytest.approx(r.terms, abs=2e-3)
     assert ended > 0  # the comparison covered crashes too
+
+
+def test_a_drift_car_and_people_move_like_in_the_numpy_env() -> None:
+    """The car whose rear wheels spin on their own, sensors all around it, and people."""
+    s = EnvSettings(
+        cars=1,
+        drift=True,
+        feel_wheelspin=True,
+        lidar=LidarSettings(
+            noise=0.0, fov_deg=360, front_share=0.5, wide=True, mount=(0.0, 0.0), max_range=6.0
+        ),
+        drift_reward=DriftSettings(corners_only=True, tail_out=True),
+        obstacles=ObstacleSettings(
+            per_10m=1.0, speed=(0.2, 0.35), radius=(0.05, 0.07), crossing=True, clear=1.0
+        ),
+    )
+    track = TrackPool(2, seed=3).tracks[1]
+    car = Car.builtin("drift")
+    env = GpuEnv(car, [track], s, 1)
+    step = jax.jit(env.step)
+    rng = np.random.default_rng(0)
+    spun = slid = walked = seen = 0.0
+    for seed in range(6):
+        ref = BatchedEnv(car, track, s, seed=seed)
+        ref.reset(track=track)
+        for k in range(60):
+            a = np.array([[rng.uniform(-0.6, 0.6), rng.uniform(0.2, 1), rng.random() < 0.05]])
+            people = ref.people[:, 6].copy()
+            cars, out = step(as_cars(ref), jnp.asarray(a, jnp.float32), jax.random.key(k))
+            r = ref.step(a)
+            assert (np.asarray(out.end) == r.end).all()
+            assert np.asarray(out.terms) == pytest.approx(r.terms, abs=3e-3)
+            if r.terminated[0]:
+                break
+            for name in ("x", "y", "vx", "vy", "yaw_rate", "wheel"):
+                got = np.asarray(getattr(cars, name))
+                assert got == pytest.approx(getattr(ref.state, name), abs=5e-3), name
+            assert np.asarray(cars.people)[0] == pytest.approx(ref.people, abs=2e-3)
+            assert np.asarray(out.obs)[0, :32] == pytest.approx(r.obs[0, :32], abs=3e-3)
+            spun = max(spun, float(ref.state.wheel[0] - ref.state.vx[0]))
+            slid = max(slid, float(np.abs(r.terms[0, 4])))
+            walked = max(walked, float(np.abs(ref.people[:, 6] - people).max()))
+            seen = max(seen, float((ref.senses.scan < 5.9).mean()))
+    assert spun > 1 and slid > 0 and walked > 0.005 and seen > 0.5
 
 
 def test_draws_disturbances() -> None:

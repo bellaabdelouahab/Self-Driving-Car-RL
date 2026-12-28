@@ -369,3 +369,36 @@ def test_the_drift_car_holds_a_slide_where_the_grip_car_grips():
         rows = corner(Car.builtin(name).params(), 0.3, 0.6, 0.0, 300, v0=5.0)
         slip[name] = rows[-1, 2]
     assert slip["red"] < 6 < 10 < slip["drifter"] < 25  # a steady drift angle, not a spin
+
+
+def test_the_throttle_holds_and_opens_a_slide():
+    """The rear wheels of the drift car turn at a speed of their own: more gas, more slide."""
+    p = Car.builtin("drift").params()
+    packed = drift_params(p, 1.5)
+    turned = {}
+    for gas in (0.1, 1.0):
+        st = CarState.zeros(1)
+        st.vx[:] = st.wheel[:] = 3.5
+        for _ in range(80):
+            step_drift(st, Controls(np.array([0.3]), np.array([gas]), np.zeros(1)), packed, 0.005)
+        turned[gas] = math.degrees(rear_slip_angle(st, p)[0])
+        assert (st.wheel[0] > 1.5 * st.vx[0]) == (gas == 1.0)  # the tyres spin up
+    assert turned[1.0] > 15 > 10 > turned[0.1]
+
+
+def test_spinning_and_locked_wheels_never_push_harder_than_their_grip():
+    p = Car.builtin("drift").params()
+    packed = drift_params(p, 1.5)
+    limit = 1.15 * p.mu * p.front_grip * 9.81  # lighter tyres grip a little better
+    for gas, brake in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0)):
+        st = CarState.zeros(1)
+        st.vx[:] = st.wheel[:] = 5.0
+        for _ in range(100):
+            before = np.array([st.vx[0], st.vy[0], st.yaw_rate[0]])
+            controls = Controls(np.array([0.4]), np.array([gas]), np.array([brake]))
+            step_drift(st, controls, packed, 0.005)
+            if st.vx[0] < 1.6:
+                break
+            ax = (st.vx[0] - before[0]) / 0.005 - before[1] * before[2]
+            ay = (st.vy[0] - before[1]) / 0.005 + before[0] * before[2]
+            assert math.hypot(ax, ay) < limit + 2.0  # plus the drag

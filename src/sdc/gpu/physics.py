@@ -45,6 +45,7 @@ class Cars(NamedTuple):
     hidden: jax.Array  # (cars, frame_size) bool
     grip: jax.Array  # tyre friction factor, drawn per episode (`RandomiseSettings.grip`)
     discs: jax.Array  # (cars, D, 3) the obstacles of the car's episode, as `Tracks.discs`
+    people: jax.Array  # (cars, D, len(PERSON)) who the discs are, if they cross the road
     past: jax.Array  # (cars, history x stride, frame_size) earlier observations, oldest first
 
 
@@ -127,12 +128,57 @@ def _tyre(alpha, load, mu, b, c):
     return mu * load * jnp.sin(c * jnp.arctan(b * alpha))
 
 
+def _power_slide(c: Cars, steer, drive, pull, slip_f, slip_r, p, mu, dt: float):
+    """`physics._power_slide`: the new speeds of the car and of its rear wheels."""
+    lf, lr, wheelbase, mass, inertia, _, tb, tc = p[:8]
+    max_speed, _, max_accel, max_brake, _, cg, drag, _, hb = p[10:19]
+    width, sensitivity, _, bias, wheel_mass, front_grip = p[20:26]
+    u, v, r = c.vx, c.vy, c.yaw_rate
+    push = jnp.maximum(1 - c.wheel / _free_speed(max_speed, max_accel, drag), 0.0)
+    motor = mass * max_accel * jnp.clip(drive, 0.0, 1.0) * push
+    brake = mass * max_brake * jnp.clip(-drive, 0.0, 1.0)
+
+    weight = mass * GRAVITY
+    static_f, static_r = weight * lr / wheelbase, weight * lf / wheelbase
+    shift = jnp.clip(motor - brake, -mu * weight, mu * weight) * cg / wheelbase
+    load_f = jnp.maximum(static_f - shift, 0.1 * weight)
+    load_r = jnp.maximum(static_r + shift, 0.1 * weight)
+    side = mass * u * r * cg / (0.85 * width)
+    mu_f = _axle_mu(mu * front_grip, load_f, static_f, side * lr / wheelbase / 2, sensitivity)
+    mu_r = _axle_mu(mu, load_r, static_r, side * lf / wheelbase / 2, sensitivity)
+
+    front = load_f / (load_f + load_r) if bias < 0 else bias
+    limit_f = mu_f * load_f
+    fx_f = jnp.maximum(-brake * front, -limit_f)
+    room = jnp.sqrt(jnp.maximum(limit_f**2 - fx_f**2, 0.0))
+    fy_f = jnp.clip(_tyre(slip_f, load_f, mu_f, tb, tc), -room, room)
+
+    pace = jnp.maximum(u, 0.5)
+    slip_x, slip_y = (c.wheel - u) / pace, jnp.tan(slip_r)
+    slip = jnp.hypot(slip_x, slip_y) + 1e-9
+    force = _tyre(slip, load_r, mu_r, tb, tc)
+    fx_r, fy_r = force * slip_x / slip, force * slip_y / slip
+
+    grab = wheel_mass + dt * force / (slip * pace)
+    stopping = brake * (1 - front) + pull * hb * mu * static_r
+    wheel = c.wheel + dt * (motor - fx_r) / grab
+    wheel = jnp.maximum(wheel - dt * stopping / grab, 0.0)
+
+    cos_d, sin_d = jnp.cos(steer), jnp.sin(steer)
+    air = ROLLING_DRAG * u + drag * u * jnp.abs(u)
+    du = (fx_r + fx_f * cos_d - fy_f * sin_d) / mass - air + v * r
+    dv = (fy_r + fy_f * cos_d + fx_f * sin_d) / mass - u * r
+    dr = (lf * (fy_f * cos_d + fx_f * sin_d) - lr * fy_r) / inertia
+    return jnp.minimum(u + du * dt, max_speed), v + dv * dt, r + dr * dt, wheel
+
+
 def step_drift(c: Cars, u: jax.Array, p: tuple[float, ...], mu: jax.Array, dt: float) -> Cars:
     """`physics._drift`; `p` is `drift_params` as floats, `mu` (cars,) the tyres' grip
     where they are."""
     lf, lr, wheelbase, mass, inertia, _, tb, tc, max_steer, rate = p[:10]
     max_speed, max_rev, max_accel, max_brake, blend, cg, drag, lag, hb, relax = p[10:20]
     width, sensitivity, drive_front, bias = p[20:24]
+    front_grip = p[25]
     steer = _steer(c, u[:, 0], max_steer, rate, dt)
     d = steer
     drive = _follow(c.drive, u[:, 1], dt / lag if lag > 0 else 1.0)
@@ -148,6 +194,20 @@ def step_drift(c: Cars, u: jax.Array, p: tuple[float, ...], mu: jax.Array, dt: f
     slip_r = _follow(c.slip_r, ss_r, follow)
 
     w = jnp.clip((v_ - 0.6 * blend) / (0.4 * blend), 0.0, 1.0)
+
+    def move(vx, vy, r, wheel) -> Cars:
+        cy, sn = jnp.cos(c.yaw), jnp.sin(c.yaw)
+        return c._replace(
+            x=c.x + (vx * cy - vy * sn) * dt, y=c.y + (vx * sn + vy * cy) * dt,
+            yaw=wrap(c.yaw + r * dt), vx=vx, vy=vy, yaw_rate=r, steer=steer, drive=drive,
+            slip_f=slip_f, slip_r=slip_r, wheel=wheel,
+        )  # fmt: skip
+
+    if p[24] > 0:  # the rear wheels have a speed of their own
+        new = _power_slide(c, steer, drive, pull, slip_f, slip_r, p, mu, dt)
+        old = (kvx, kvy, kr, kvx)
+        mixed = [w * a + (1 - w) * b for a, b in zip(new, old, strict=True)]
+        return move(*(jnp.where(w > 0, a, b) for a, b in zip(mixed, old, strict=True)))
     along = accel_along_path(v_, drive, 0.0, max_speed, max_rev, max_accel, max_brake, drag)
     force = mass * along
     shift = mass * along * cg / wheelbase
@@ -159,7 +219,7 @@ def step_drift(c: Cars, u: jax.Array, p: tuple[float, ...], mu: jax.Array, dt: f
     fx_f, fx_r = force * front, force * (1 - front)
     side = mass * v_ * r * cg / (0.85 * width)
     static_f = mass * GRAVITY * lr / wheelbase
-    mu_f = _axle_mu(mu, load_f, static_f, side * lr / wheelbase / 2, sensitivity)
+    mu_f = _axle_mu(mu * front_grip, load_f, static_f, side * lr / wheelbase / 2, sensitivity)
     mu_r = _axle_mu(mu, load_r, static_r, side * lf / wheelbase / 2, sensitivity)
     limit_f, limit_r = mu_f * load_f, mu_r * load_r
     hb_force = pull * hb * mu * static_r
@@ -189,17 +249,4 @@ def step_drift(c: Cars, u: jax.Array, p: tuple[float, ...], mu: jax.Array, dt: f
     r_new = jnp.where(dyn, w * (r + dr * dt) + (1 - w) * kr, kr)
     locked, spin = locked & dyn, jnp.where(dyn, spin, 0.0)
     wheel = jnp.where(locked, 0.0, vx * (1 + spin) + spin)
-    cy, sn = jnp.cos(c.yaw), jnp.sin(c.yaw)
-    return c._replace(
-        x=c.x + (vx * cy - vy_new * sn) * dt,
-        y=c.y + (vx * sn + vy_new * cy) * dt,
-        yaw=wrap(c.yaw + r_new * dt),
-        vx=vx,
-        vy=vy_new,
-        yaw_rate=r_new,
-        steer=steer,
-        drive=drive,
-        slip_f=slip_f,
-        slip_r=slip_r,
-        wheel=wheel,
-    )
+    return move(vx, vy_new, r_new, wheel)

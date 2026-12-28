@@ -2,7 +2,8 @@
 
 One frame per car holds, in this order: the LiDAR beams, the motion readings, the steering
 angle, the last throttle and handbrake and, unless the settings imitate a real car's sensors,
-how the car sits on the road. Everything is scaled to about -1..1.
+how the car sits on the road. With `feel_wheelspin`, how much faster the rear wheels turn than
+the car moves comes last. Everything is scaled to about -1..1.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ ACCEL_SCALE = 10.0  # m/s², about 1 g
 
 
 def frame_size(s: EnvSettings) -> int:
-    return s.lidar.beams + (8 if s.observation == "sim" else 7)
+    return s.lidar.beams + (8 if s.observation == "sim" else 7) + s.feel_wheelspin
 
 
 def delayed(line: deque[np.ndarray], delays: np.ndarray) -> np.ndarray:
@@ -99,6 +100,8 @@ class Senses:
         ]
         if not real:
             parts.append(self._on_the_road(track, state, *place))
+        if s.feel_wheelspin:
+            parts.append(((state.wheel - state.vx) / p.max_speed)[:, None])
         frame = np.clip(np.hstack(parts), -OBS_LIMIT, OBS_LIMIT).astype(np.float32)
         if s.disturbances.active:
             frame[condition.dead_sensors(steps)] = 0.0

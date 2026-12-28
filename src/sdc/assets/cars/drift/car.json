@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "drift",
+  "image": "../red/car.png",
+  "image_forward": "up",
+  "length": 0.9,
+  "width": 0.5,
+  "max_steer_deg": 50.0,
+  "max_steer_rate_deg_s": 500.0,
+  "max_accel": 10.0,
+  "brake_front": 0.6,
+  "wheel_mass": 1.5,
+  "front_grip": 1.1,
+  "tyre": {"schema": 1, "mu": 0.55, "c": 1.5}
+}

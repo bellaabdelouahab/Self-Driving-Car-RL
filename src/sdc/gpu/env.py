@@ -26,8 +26,14 @@ from sdc.simulator.car_condition import (
 )
 from sdc.simulator.collision import outline_samples
 from sdc.simulator.env import BatchedEnv, End
-from sdc.simulator.lidar import beam_angles
-from sdc.simulator.obstacles import ObstacleSettings
+from sdc.simulator.lidar import sectors
+from sdc.simulator.obstacles import (
+    PERSON,
+    ObstacleSettings,
+    car_coming,
+    cross,
+    where_people_are,
+)
 from sdc.simulator.physics import GRAVITY, STOP_SPEED, drift_params, grip_params
 from sdc.simulator.senses import OBS_LIMIT
 from sdc.simulator.settings import EnvSettings
@@ -35,7 +41,7 @@ from sdc.simulator.track import Track
 
 from . import collision, lidar
 from .physics import Cars, step_drift, step_grip
-from .track import NO_DISC, pose_at, project, stack_tracks, wrap
+from .track import NO_DISC, NOBODY, pose_at, project, stack_tracks, wrap
 
 DISTURBANCE = ("disturb_at", "pull", "brake_kept", "gain", "hidden")  # `Cars` fields
 
@@ -62,12 +68,12 @@ class GpuEnv:
             raise SettingsError("the JAX env has the 'sim' observation and no delays")
         if (
             s.randomise.replace(grip=(1.0, 1.0), told=True).active
-            or s.obstacles.speed[1] > 0
+            or (s.obstacles.speed[1] > 0 and not s.obstacles.crossing)
             or s.lidar.sweep
         ):
             raise SettingsError(
-                "the JAX env randomises only grip, its obstacles stand still, and it has no "
-                "LiDAR sweep"
+                "the JAX env randomises only grip, its obstacles stand still or cross the road, "
+                "and it has no LiDAR sweep"
             )
         self.n = cars
         self.tracks, self.res = stack_tracks(tracks, s, seed)
@@ -90,7 +96,7 @@ class GpuEnv:
         self.samples = jnp.asarray(outline_samples(car.footprint, s.collision_spacing))
         self.radius = float(np.max(np.linalg.norm(np.asarray(self.samples), axis=1)))
         self.mount = ref.senses.lidar.mount
-        self.angles = jnp.asarray(beam_angles(s.lidar.beams, s.lidar.fov_deg))
+        self.angles, self.half = map(jnp.asarray, sectors(s.lidar))
         self.scan_every = ref.senses.scan_every
         self.dt, self.agent_dt = ref.dt, ref.agent_dt
 
@@ -99,19 +105,32 @@ class GpuEnv:
     def clearance(self, c: Cars) -> jax.Array:
         return collision.clearance(self.tracks, self.res, self.samples, self.radius, c)
 
-    def layout(self, c: Cars, key: jax.Array) -> jax.Array:
-        """Each car's obstacles for a new episode (cars, D, 3): one of its track's layouts,
-        without those within `ObstacleSettings.clear` of where it starts."""
-        tr = self.tracks
-        pick = jax.random.randint(key, (self.n,), 0, tr.discs.shape[1])
-        d = tr.discs[c.track, pick]
+    def layout(self, c: Cars, key: jax.Array) -> Cars:
+        """The cars with obstacles for a new episode: one of their track's layouts, without
+        those within `ObstacleSettings.clear` of where they start."""
+        tr, crossing = self.tracks, self.settings.obstacles.crossing
+        bank, nothing = (tr.people, NOBODY) if crossing else (tr.discs, NO_DISC)
+        found = bank[c.track, jax.random.randint(key, (self.n,), 0, bank.shape[1])]
+        d = where_people_are(found, jnp) if crossing else found
         near = jnp.hypot(d[..., 0] - c.x[:, None], d[..., 1] - c.y[:, None])
-        gone = near < self.settings.obstacles.clear
-        return jnp.where(gone[..., None], jnp.asarray(NO_DISC, d.dtype), d)
+        gone = (near < self.settings.obstacles.clear)[..., None]
+        found = jnp.where(gone, jnp.asarray(nothing, found.dtype), found)
+        if crossing:
+            return c._replace(people=found, discs=where_people_are(found, jnp))
+        return c._replace(discs=found)
+
+    def people_cross(self, c: Cars) -> Cars:
+        """`BatchedEnv._people_cross`, where every car has people of its own."""
+        one = lambda v: v[:, None]  # noqa: E731
+        length = self.tracks.length[c.track]
+        look = self.settings.obstacles.look_ahead
+        coming = car_coming(c.people, one(c.s), one(c.direction), one(c.vx), one(length), look)
+        people = cross(c.people, coming, (one(c.x), one(c.y)), self.agent_dt, jnp)
+        return c._replace(people=people, discs=where_people_are(people, jnp))
 
     def lidar(self, c: Cars, key: jax.Array | None = None) -> jax.Array:
         return lidar.scan(
-            self.tracks, self.res, self.settings.lidar, self.mount, self.angles, c, key
+            self.tracks, self.res, self.settings.lidar, self.mount, self.angles, c, key, self.half
         )
 
     def observe(self, c: Cars, key: jax.Array) -> jax.Array:
@@ -133,6 +152,7 @@ class GpuEnv:
                 c.controls[:, 1:3],
                 (error / math.pi)[:, None],
                 (c.lateral * c.direction / half_width)[:, None],
+                *([((c.wheel - c.vx) / p.max_speed)[:, None]] if s.feel_wheelspin else []),
             ],
             axis=1,
         )
@@ -227,9 +247,10 @@ class GpuEnv:
                 maxval=s.randomise.grip[1],
             ),
             discs=c.discs,
+            people=c.people,
             past=c.past,
         )  # fmt: skip
-        fresh = fresh._replace(discs=self.layout(fresh, jax.random.fold_in(key, 3)))
+        fresh = self.layout(fresh, jax.random.fold_in(key, 3))
         pick = lambda new, old: jnp.where(  # noqa: E731
             mask.reshape(mask.shape + (1,) * (old.ndim - 1)), new, old
         )
@@ -240,6 +261,7 @@ class GpuEnv:
     def reset(self, key: jax.Array) -> tuple[Cars, jax.Array]:
         n, beams = self.n, self.settings.lidar.beams
         zero = jnp.zeros(n)
+        slots = max(self.tracks.people.shape[2], self.tracks.discs.shape[2])
         blank = Cars(
             *(zero for _ in range(11)), track=jnp.zeros(n, jnp.int32),
             segment=jnp.zeros(n, jnp.int32), s=zero, lateral=zero, direction=jnp.ones(n),
@@ -248,9 +270,8 @@ class GpuEnv:
             **dict(zip(DISTURBANCE, self._undisturbed(), strict=True)),
             grip=jnp.ones(n),
             past=jnp.zeros((n, self.history * self.stride, self.frame_size)),
-            discs=jnp.broadcast_to(
-                jnp.asarray(NO_DISC), (n, self.tracks.discs.shape[2], 3)
-            ),
+            discs=jnp.broadcast_to(jnp.asarray(NO_DISC), (n, slots, 3)),
+            people=jnp.zeros((n, self.tracks.people.shape[2], len(PERSON))),
         )  # fmt: skip
         k1, k2, k3 = jax.random.split(key, 3)
         c = self._place(blank, jnp.ones(n, bool), k1)
@@ -288,6 +309,8 @@ class GpuEnv:
             return c, crash | hit, gap
 
         before = c
+        if s.obstacles.crossing:
+            c = self.people_cross(c)
         start = (c, jnp.zeros(self.n, bool), jnp.zeros(self.n))
         c, crash, gap = jax.lax.fori_loop(0, s.substeps, substep, start)
         c = c._replace(controls=u)
@@ -325,7 +348,15 @@ class GpuEnv:
         controlled = jnp.clip((jnp.abs(rear_slip) - lo) / (hi - lo), 0.0, 1.0)
         drift = d.cap * controlled * jnp.maximum(c.vx, 0.0) * self.agent_dt
         if d.corners_only:
-            drift = drift * (2 * tr.bend[c.track, seg] - 1)
+            left, right = tr.bends[c.track, seg].T
+            left, right = (
+                jnp.where(c.direction > 0, left, right),
+                jnp.where(c.direction > 0, right, left),
+            )
+            bend = jnp.maximum(left, right)
+            if d.tail_out:
+                bend = jnp.where(rear_slip > 0, left, right)
+            drift = drift * (2 * bend - 1)
         drift = jnp.where((progress > 0) & (c.vx > s.blend_speed) & s.drift, drift, 0.0)
         close = jnp.clip(1 - gap / s.room, 0.0, 1.0)
         wall = close**2 * jnp.maximum(c.vx, 0.0) * self.agent_dt

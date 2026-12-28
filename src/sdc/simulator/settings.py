@@ -116,6 +116,8 @@ class EnvSettings(Settings):
     drift: bool = False
     blend_speed: float = 1.5
     observation: Literal["sim", "hardware"] = "sim"
+    # the driver also reads how fast the rear wheels spin, for cars with a `wheel_mass`
+    feel_wheelspin: bool = False
     action_delay: int = 0  # agent steps between choosing an action and it taking effect
     observation_delay: int = 0  # agent steps the observation lags behind the world
     # earlier observations added to each one, evenly spread over `history_seconds`, so the

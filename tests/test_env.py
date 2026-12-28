@@ -95,10 +95,17 @@ def test_drift_term_needs_drift_speed_and_progress():
 def test_drifting_can_pay_in_corners_only():
     s = DriftSettings(corners_only=True)
     slip, vx, progress = np.radians([30.0] * 3), np.full(3, 4.0), np.full(3, 0.2)
-    bend = np.array([1.0, 0.5, 0.0])  # a corner, its edge, a straight
-    term = rewards.drift_term(slip, vx, progress, True, 1.5, 0.05, s, bend)
+    bends = np.array([[1.0, 0.0], [0.5, 0.0], [0.0, 0.0]])  # a left corner, its edge, a straight
+    term = rewards.drift_term(slip, vx, progress, True, 1.5, 0.05, s, bends)
     full = s.cap * 4.0 * 0.05
     assert term.tolist() == pytest.approx([full, 0, -full])
+    # with `tail_out` the car has to slide the right way round for the corner
+    s = s.replace(tail_out=True)
+    left, right = np.array([[1.0, 0.0]] * 2), np.array([[0.0, 1.0]] * 2)
+    both_ways = np.radians([30.0, -30.0])
+    for bends, want in ((left, [full, -full]), (right, [-full, full])):
+        term = rewards.drift_term(both_ways, vx[:2], progress[:2], True, 1.5, 0.05, s, bends)
+        assert term.tolist() == pytest.approx(want)
 
 
 def test_driving_close_to_a_wall_costs_more_the_closer_it_is():

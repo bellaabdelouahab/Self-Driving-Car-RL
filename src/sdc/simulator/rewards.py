@@ -80,6 +80,9 @@ class DriftSettings(Settings):
     spin_deg: float = 60.0  # body slip that ends the episode as a crash
     # sliding pays only where the track bends, and costs as much on the straights
     corners_only: bool = False
+    # ... and only with the tail on the outside of the corner, as a drift goes; the wrong way
+    # round costs like sliding on a straight. Needs `corners_only`
+    tail_out: bool = False
 
     def validate(self) -> None:
         if not 0 <= self.slip_min_deg < self.slip_max_deg:
@@ -96,7 +99,7 @@ def drift_term(
     blend_speed: float,
     dt: float,
     s: DriftSettings,
-    bend: Array | None = None,  # `Track.bend` where each car is, for `corners_only`
+    bends: Array | None = None,  # `Track.bends` (cars, 2) as each car drives it, for corners
 ) -> Array:
     """Metres driven while sliding, times `cap`: a full drift pays up to `cap` times what the
     same distance of clean progress pays. Nothing in reverse, at low speed or without progress.
@@ -107,7 +110,11 @@ def drift_term(
     lo, hi = math.radians(s.slip_min_deg), math.radians(s.slip_max_deg)
     controlled = np.clip((np.abs(rear_slip) - lo) / (hi - lo), 0, 1)
     term = s.cap * controlled * np.maximum(vx, 0) * dt
-    if s.corners_only and bend is not None:
+    if s.corners_only and bends is not None:
+        # turning left, the tail hangs out to the right and the rear slip is positive
+        bend = bends.max(axis=1)
+        if s.tail_out:
+            bend = np.where(rear_slip > 0, bends[:, 0], bends[:, 1])
         term = term * (2 * bend - 1)
     return np.where((progress > 0) & (vx > blend_speed) & drift_on, term, 0.0)
 

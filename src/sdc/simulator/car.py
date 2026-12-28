@@ -63,6 +63,10 @@ class CarProfile(Settings):
     handbrake: float = 1.5  # full handbrake, as a multiple of the rear tyres' grip
     drive_front: float = 0.0  # share of the drive on the front wheels: 0 rear, 0.5 4WD
     brake_front: float | None = None  # fixed share of braking at the front; None = by load
+    # kg the motor has to spin up with the rear wheels, felt at the tyre. Above 0 the rear
+    # wheels turn at a speed of their own, so they can spin up and smoke (rear drive only)
+    wheel_mass: float = 0.0
+    front_grip: float = 1.0  # the front tyres' friction, as a multiple of the rear ones'
     tyre: Tyre = field(default_factory=Tyre)
     footprint: list[tuple[float, float]] | None = None  # metres, car frame; null = from image
     footprint_alpha: float = 0.5  # pixels more opaque than this count as car
@@ -81,6 +85,10 @@ class CarProfile(Settings):
             raise SettingsError(f"car '{self.id}': brake_front must be in [0, 1]")
         if self.drag < 0 or self.motor_lag < 0 or self.handbrake <= 0:
             raise SettingsError(f"car '{self.id}': drag, motor_lag >= 0 and handbrake > 0")
+        if self.wheel_mass < 0 or self.front_grip <= 0:
+            raise SettingsError(f"car '{self.id}': wheel_mass >= 0 and front_grip > 0")
+        if self.wheel_mass > 0 and self.drive_front > 0:
+            raise SettingsError(f"car '{self.id}': wheel_mass is for rear-wheel drive only")
         if self.cg_height is not None and self.cg_height <= 0:
             raise SettingsError(f"car '{self.id}': cg_height must be positive")
         if not 0 < self.footprint_alpha < 1:
@@ -122,6 +130,8 @@ class CarProfile(Settings):
             load_sensitivity=self.tyre.load_sensitivity,
             drive_front=self.drive_front,
             brake_front=self.brake_front,
+            wheel_mass=self.wheel_mass,
+            front_grip=self.front_grip,
         )
 
 
@@ -153,6 +163,8 @@ class CarParams:
     load_sensitivity: float = 0.0
     drive_front: float = 0.0
     brake_front: float | None = None
+    wheel_mass: float = 0.0
+    front_grip: float = 1.0
 
 
 @dataclass

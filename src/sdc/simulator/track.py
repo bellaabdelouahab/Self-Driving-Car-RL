@@ -249,13 +249,20 @@ class Track:
     def bend(self) -> Array:
         """How much of a corner each segment is: 0 on a straight, 1 in a bend of 3 m or tighter.
         The last metre before and the first after a corner count with it."""
+        return np.asarray(self.bends.max(axis=1))
+
+    @cached_property
+    def bends(self) -> Array:
+        """`bend` for left and right corners apart, (segments, 2)."""
         spacing = self.length / len(self.headings)
         ends = "wrap" if self.closed else "nearest"
         tight = gaussian_filter1d(
             geo.curvature(self.centerline, self.closed), 0.5 / spacing, mode=ends
         )
-        corner = np.clip((np.abs(tight) - 1 / 8) / (1 / 3 - 1 / 8), 0, 1)
-        return np.asarray(maximum_filter1d(corner, 2 * round(1 / spacing) + 1, mode=ends))
+        both = np.column_stack([tight, -tight])
+        corner = np.clip((both - 1 / 8) / (1 / 3 - 1 / 8), 0, 1)
+        reach = 2 * round(1 / spacing) + 1
+        return np.asarray(maximum_filter1d(corner, reach, axis=0, mode=ends))
 
     # --- map ---
 
