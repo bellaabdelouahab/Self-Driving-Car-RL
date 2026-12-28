@@ -250,3 +250,9 @@ def step_drift(c: Cars, u: jax.Array, p: tuple[float, ...], mu: jax.Array, dt: f
     locked, spin = locked & dyn, jnp.where(dyn, spin, 0.0)
     wheel = jnp.where(locked, 0.0, vx * (1 + spin) + spin)
     return move(vx, vy_new, r_new, wheel)
+
+
+def rear_slip_angle(c: Cars, lr: float) -> jax.Array:
+    """`physics.rear_slip_angle`."""
+    vx = jnp.where(jnp.abs(c.vx) < 1e-6, 1e-6, c.vx)
+    return jnp.arctan2(-(c.vy - lr * c.yaw_rate), jnp.abs(vx))

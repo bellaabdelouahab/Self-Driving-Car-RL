@@ -127,6 +127,7 @@ class BatchedEnv:
         self.travelled = np.zeros(n)
         self.best = np.zeros(n)
         self.stall_time = np.zeros(n)
+        self.slip_before: Array = np.zeros(n)  # the rear slip angle a step ago
         self.gap = np.zeros(n)  # metres from the car to the nearest wall or obstacle
         # obstacles: x, y, radius
         self.discs: Array = np.zeros((0, 3))
@@ -271,6 +272,7 @@ class BatchedEnv:
         """Drive every car for one step. `actions` is (cars, 3): steering -1..1, throttle -1..1
         (negative brakes) and handbrake 0..1."""
         applied = self._take_actions(actions)
+        self.slip_before = rear_slip_angle(self.state, self.params)
         crashed = self._drive(applied)
         jerk = rewards.jerk_term(applied, self.last_controls)
         self.last_controls = applied
@@ -425,6 +427,7 @@ class BatchedEnv:
             self.agent_dt,
             s.drift_reward,
             self._corners(),
+            (rear_slip_angle(st, p) - self.slip_before) / self.agent_dt,
         )
         terms[:, rewards.WALL] = rewards.wall_term(self.gap, st.vx, s.room, self.agent_dt)
         terms[:, rewards.JERK] = jerk

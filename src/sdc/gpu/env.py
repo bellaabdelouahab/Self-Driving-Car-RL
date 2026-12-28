@@ -40,7 +40,7 @@ from sdc.simulator.settings import EnvSettings
 from sdc.simulator.track import Track
 
 from . import collision, lidar
-from .physics import Cars, step_drift, step_grip
+from .physics import Cars, rear_slip_angle, step_drift, step_grip
 from .track import NO_DISC, NOBODY, pose_at, project, stack_tracks, wrap
 
 DISTURBANCE = ("disturb_at", "pull", "brake_kept", "gain", "hidden")  # `Cars` fields
@@ -341,8 +341,7 @@ class GpuEnv:
         truncated = ~terminated & (c.steps >= s.max_steps)
         end = jnp.where(truncated, End.TIME, end)
 
-        vx_safe = jnp.where(jnp.abs(c.vx) < 1e-6, 1e-6, c.vx)
-        rear_slip = jnp.arctan2(-(c.vy - p.lr * c.yaw_rate), jnp.abs(vx_safe))
+        rear_slip = rear_slip_angle(c, p.lr)
         d = s.drift_reward
         lo, hi = math.radians(d.slip_min_deg), math.radians(d.slip_max_deg)
         controlled = jnp.clip((jnp.abs(rear_slip) - lo) / (hi - lo), 0.0, 1.0)
@@ -357,6 +356,10 @@ class GpuEnv:
             if d.tail_out:
                 bend = jnp.where(rear_slip > 0, left, right)
             drift = drift * (2 * bend - 1)
+        if d.swing_deg_s > 0:
+            swing = (rear_slip - rear_slip_angle(before, p.lr)) / self.agent_dt
+            steady = jnp.clip(1 - jnp.abs(swing) / math.radians(d.swing_deg_s), 0.0, 1.0)
+            drift = jnp.where(drift > 0, drift * steady, drift)
         drift = jnp.where((progress > 0) & (c.vx > s.blend_speed) & s.drift, drift, 0.0)
         close = jnp.clip(1 - gap / s.room, 0.0, 1.0)
         wall = close**2 * jnp.maximum(c.vx, 0.0) * self.agent_dt

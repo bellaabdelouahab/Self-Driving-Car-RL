@@ -150,7 +150,7 @@ def test_a_drift_car_and_people_move_like_in_the_numpy_env() -> None:
         lidar=LidarSettings(
             noise=0.0, fov_deg=360, front_share=0.5, wide=True, mount=(0.0, 0.0), max_range=6.0
         ),
-        drift_reward=DriftSettings(corners_only=True, tail_out=True),
+        drift_reward=DriftSettings(corners_only=True, tail_out=True, swing_deg_s=200.0),
         obstacles=ObstacleSettings(
             per_10m=1.0, speed=(0.2, 0.35), radius=(0.05, 0.07), crossing=True, clear=1.0
         ),

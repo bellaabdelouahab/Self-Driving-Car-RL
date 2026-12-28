@@ -83,12 +83,17 @@ class DriftSettings(Settings):
     # ... and only with the tail on the outside of the corner, as a drift goes; the wrong way
     # round costs like sliding on a straight. Needs `corners_only`
     tail_out: bool = False
+    # a slide whose angle swings this fast (degrees a second) earns nothing, half as fast half
+    # as much: one smooth slide beats several short ones. 0 = off
+    swing_deg_s: float = 0.0
 
     def validate(self) -> None:
         if not 0 <= self.slip_min_deg < self.slip_max_deg:
             raise SettingsError("need 0 <= slip_min_deg < slip_max_deg")
         if self.cap <= 0 or self.spin_deg <= 0:
             raise SettingsError("cap and spin_deg must be positive")
+        if self.swing_deg_s < 0:
+            raise SettingsError("swing_deg_s can't be negative")
 
 
 def drift_term(
@@ -100,6 +105,7 @@ def drift_term(
     dt: float,
     s: DriftSettings,
     bends: Array | None = None,  # `Track.bends` (cars, 2) as each car drives it, for corners
+    swing: Array | None = None,  # how fast the slip angle changes, rad/s, for `swing_deg_s`
 ) -> Array:
     """Metres driven while sliding, times `cap`: a full drift pays up to `cap` times what the
     same distance of clean progress pays. Nothing in reverse, at low speed or without progress.
@@ -116,6 +122,9 @@ def drift_term(
         if s.tail_out:
             bend = np.where(rear_slip > 0, bends[:, 0], bends[:, 1])
         term = term * (2 * bend - 1)
+    if s.swing_deg_s > 0 and swing is not None:  # sliding where it costs still costs in full
+        steady = np.clip(1 - np.abs(swing) / math.radians(s.swing_deg_s), 0, 1)
+        term = np.where(term > 0, term * steady, term)
     return np.where((progress > 0) & (vx > blend_speed) & drift_on, term, 0.0)
 
 

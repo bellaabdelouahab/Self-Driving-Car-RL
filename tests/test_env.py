@@ -106,6 +106,11 @@ def test_drifting_can_pay_in_corners_only():
     for bends, want in ((left, [full, -full]), (right, [-full, full])):
         term = rewards.drift_term(both_ways, vx[:2], progress[:2], True, 1.5, 0.05, s, bends)
         assert term.tolist() == pytest.approx(want)
+    # a slide that swings about earns less, and costs no less where it costs
+    s = s.replace(swing_deg_s=100.0)
+    swing = np.radians([50.0, 50.0])
+    term = rewards.drift_term(both_ways, vx[:2], progress[:2], True, 1.5, 0.05, s, left, swing)
+    assert term.tolist() == pytest.approx([full / 2, -full])
 
 
 def test_driving_close_to_a_wall_costs_more_the_closer_it_is():

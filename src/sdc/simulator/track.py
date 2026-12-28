@@ -16,7 +16,7 @@ from typing import Any, ClassVar, Literal
 
 import numpy as np
 from numba import njit
-from scipy.ndimage import gaussian_filter1d, maximum_filter1d
+from scipy.ndimage import gaussian_filter1d, maximum_filter1d, minimum_filter1d
 from scipy.spatial import cKDTree
 
 from sdc.settings import Settings, SettingsError
@@ -121,6 +121,9 @@ def find_problems(
 
 
 # --- the track ------------------------------------------------------------------
+
+
+LINKED = 3.0  # metres; a shorter straight between two corners the same way joins them
 
 
 @dataclass(frozen=True)
@@ -253,7 +256,8 @@ class Track:
 
     @cached_property
     def bends(self) -> Array:
-        """`bend` for left and right corners apart, (segments, 2)."""
+        """`bend` for left and right corners apart, (segments, 2). A short straight between two
+        corners the same way counts with them: a drift carries on through it."""
         spacing = self.length / len(self.headings)
         ends = "wrap" if self.closed else "nearest"
         tight = gaussian_filter1d(
@@ -262,7 +266,13 @@ class Track:
         both = np.column_stack([tight, -tight])
         corner = np.clip((both - 1 / 8) / (1 / 3 - 1 / 8), 0, 1)
         reach = 2 * round(1 / spacing) + 1
-        return np.asarray(maximum_filter1d(corner, reach, axis=0, mode=ends))
+        corner = maximum_filter1d(corner, reach, axis=0, mode=ends)
+        link = 2 * round(LINKED / 2 / spacing) + 1
+        filled = minimum_filter1d(
+            maximum_filter1d(corner, link, axis=0, mode=ends), link, axis=0, mode=ends
+        )
+        # not where the road turns the other way
+        return np.asarray(np.where(corner[:, ::-1] > 0, corner, filled))
 
     # --- map ---
 
