@@ -167,7 +167,9 @@
       ]
     },
     "room": 0.6,
-    "told_road": false
+    "told_road": false,
+    "history": 3,
+    "history_seconds": 0.6
   },
   "sac": {
     "schema": 2,
