@@ -1,12 +1,12 @@
 {
   "schema": 1,
-  "transitions": 20000000,
+  "transitions": 60000000,
   "seed": 0,
   "car": "drift",
   "train_tracks": 128,
-  "eval_tracks": 8,
+  "eval_tracks": 16,
   "eval_cars": 8,
-  "eval_every": 2000000,
+  "eval_every": 4000000,
   "eval_seconds": 60.0,
   "safety": null,
   "checkpoint_every": 10000000,
@@ -62,9 +62,9 @@
       "schema": 1,
       "progress": 1.5,
       "speed": 0.0,
-      "time": 0.15,
-      "crash": 30.0,
-      "drift": 1.2,
+      "time": 0.225,
+      "crash": 45.0,
+      "drift": 2.0,
       "jerk": 0.3,
       "g_force": 0.0,
       "wall": 2.0
@@ -147,8 +147,8 @@
     "reward_scale": 10.0,
     "initial_alpha": 0.1,
     "hidden": [
-      256,
-      256
+      512,
+      512
     ],
     "grad_clip": 10.0
   },
