@@ -27,6 +27,10 @@ class Task(Protocol):
 
     def reset(self, key: jax.Array) -> tuple[Any, jax.Array]: ...
 
+    def spread(self, state: Any, key: jax.Array) -> Any:
+        """The same starts, with every copy at a random point of its time."""
+        ...
+
     def step(self, state: Any, action: jax.Array, key: jax.Array) -> tuple[Any, Happened]: ...
 
 
@@ -51,6 +55,9 @@ class Simple:
     def reset(self, key: jax.Array) -> tuple[Any, jax.Array]:
         s = jax.vmap(self.begin)(jax.random.split(key, self.copies))
         return (s, jnp.zeros(self.copies, jnp.int32)), jax.vmap(self.look)(s)
+
+    def spread(self, state: Any, key: jax.Array) -> Any:
+        return state[0], jax.random.randint(key, (self.copies,), 0, self.max_steps)
 
     def step(self, state: Any, action: jax.Array, key: jax.Array) -> tuple[Any, Happened]:
         s, age = state
@@ -149,6 +156,9 @@ class Cars:
     def reset(self, key: jax.Array) -> tuple[Any, jax.Array]:
         state: tuple[Any, jax.Array] = self.env.reset(key)
         return state
+
+    def spread(self, state: Any, key: jax.Array) -> Any:
+        return state._replace(steps=jax.random.randint(key, (self.copies,), 0, self.max_steps))
 
     def step(self, state: Any, action: jax.Array, key: jax.Array) -> tuple[Any, Happened]:
         cars, out = self.env.step(state, action, key)

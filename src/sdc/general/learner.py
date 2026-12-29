@@ -35,7 +35,9 @@ class LearnerSettings(Settings):
     most_kept: int = 2_000_000  # steps
     warm_up: int = 10_000  # random steps first
     hidden: tuple[int, ...] = (256, 256)
-    entropy_reward: bool = False
+    entropy_reward: bool = True
+    # begin with every copy at another point of its time, so they don't all run out of it at once
+    spread_starts: bool = True
     average: float = 0.999  # the tested player is a running average of the learning one
 
     def validate(self) -> None:
@@ -100,6 +102,8 @@ class Learner:
         t, n = self.task, self.task.copies
         k1, k2, k3 = jax.random.split(key, 3)
         state, obs = t.reset(k1)
+        if self.s.spread_starts:
+            state = t.spread(state, jax.random.fold_in(key, 8))
         now = self._moment(obs, jnp.zeros((n, t.actions)))
         sac = self.sac.init(k2)
         rows = (self.kept, n)

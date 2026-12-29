@@ -11,7 +11,7 @@ from sdc.simulator.car import Car  # noqa: E402
 from sdc.simulator.random_tracks import TrackPool  # noqa: E402
 from sdc.simulator.settings import EnvSettings  # noqa: E402
 
-SMALL = LearnerSettings(batch=32, warm_up=100, hidden=(16,), looks=2)
+SMALL = LearnerSettings(spread_starts=False, batch=32, warm_up=100, hidden=(16,), looks=2)
 REMEMBERS = SMALL.replace(looks=1, memory=8, stretch=8, lead_in=4)
 
 
@@ -83,3 +83,9 @@ def test_the_memory_in_a_batch_is_the_one_it_had_while_playing() -> None:
     assert not kept.all()
     assert np.asarray(r["h"][:, 1:])[kept] == pytest.approx(np.asarray(h[:, :-1])[kept], abs=2e-3)
     assert np.asarray(h_next[:, :-1])[kept] == pytest.approx(np.asarray(h[:, 1:])[kept], abs=2e-3)
+
+
+def test_tries_can_begin_all_along_their_time() -> None:
+    task = tasks.Pendulum(200)
+    _, ages = Learner(task, SMALL.replace(spread_starts=True)).start(jax.random.key(0))["state"]
+    assert int(ages.min()) < 20 < 180 < int(ages.max())
