@@ -20,7 +20,7 @@ KINDS = {"now": {}, "looks": {"looks": 4}, "memory": {"memory": 256}}
 
 
 def cars(
-    path: str, seed: int, copies: int = COPIES, roads: int | None = None
+    path: str, seed: int, copies: int = COPIES, roads: int | None = None, told: bool = False
 ) -> tuple[tasks.Task, tasks.Task]:
     """The car with the settings in the file at `path`, and an exam on roads it hasn't seen."""
     from sdc.gpu.env import GpuEnv
@@ -32,8 +32,9 @@ def cars(
     car = Car.builtin(s.car)
     practice = TrackPool(roads or s.train_tracks, seed=seed, settings=s.tracks).tracks
     new = TrackPool(32, seed=50_000, settings=s.tracks).tracks
-    return tasks.Cars(GpuEnv(car, practice, s.env, copies)), tasks.Cars(
-        GpuEnv(car, new, s.env, EXAM_COPIES)
+    return (
+        tasks.Cars(GpuEnv(car, practice, s.env, copies), told),
+        tasks.Cars(GpuEnv(car, new, s.env, EXAM_COPIES), told),
     )
 
 
@@ -45,6 +46,7 @@ def main() -> None:
     p.add_argument("--steps", type=int, help="of practice, instead of the task's own")
     p.add_argument("--copies", type=int, default=COPIES, help="that practise at once")
     p.add_argument("--roads", type=int, help="the car practises on, instead of the file's")
+    p.add_argument("--told", action="store_true", help="the car senses its grip and faults")
     p.add_argument("--change", type=json.loads, default={}, help="learner settings, as JSON")
     p.add_argument("--tests", type=int, default=10)
     p.add_argument("--out", type=Path, required=True)
@@ -56,7 +58,10 @@ def main() -> None:
             if name in STEPS:
                 task, steps = getattr(tasks, name)(args.copies), STEPS[name]
             else:
-                (task, exam), steps = cars(name, seed, args.copies, args.roads), CAR_STEPS
+                (task, exam), steps = (
+                    cars(name, seed, args.copies, args.roads, args.told),
+                    CAR_STEPS,
+                )
             for kind in args.kinds:
                 began = time.time()
                 learner = Learner(
@@ -65,6 +70,7 @@ def main() -> None:
                 tests = learner.run(args.steps or steps, seed, args.tests)
                 row = {"task": Path(name).stem, "kind": kind, "seed": seed, "tests": tests}
                 row |= {"change": args.change, "copies": args.copies, "roads": args.roads}
+                row["told"] = args.told
                 with open(args.out, "a") as f:
                     f.write(json.dumps({**row, "seconds": round(time.time() - began)}) + "\n")
                 print(json.dumps({**row, "tests": tests[-1]}), flush=True)

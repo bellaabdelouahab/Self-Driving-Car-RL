@@ -141,21 +141,29 @@ class Drone(Simple):
 
 
 class Cars:
-    """This project's car as a task: `GpuEnv` with its points added up."""
+    """This project's car as a task: `GpuEnv` with its points added up. With `told`, it also senses
+    its real grip and faults, only to measure what knowing them is worth."""
 
     actions = 3
 
-    def __init__(self, env: Any) -> None:
+    def __init__(self, env: Any, told: bool = False) -> None:
+        from sdc.drivers.memory import GUESSES
         from sdc.simulator import rewards
 
-        self.env, self.copies, self.senses = env, env.n, env.obs_size
+        self.env, self.copies, self.told = env, env.n, told
+        self.senses = env.obs_size + (len(GUESSES) if told else 0)
         self.max_steps = env.settings.max_steps
         weights = env.settings.rewards.vector() * rewards.SIGNS
         self.weights = jnp.asarray(weights / abs(weights).sum(), jnp.float32)
 
     def reset(self, key: jax.Array) -> tuple[Any, jax.Array]:
-        state: tuple[Any, jax.Array] = self.env.reset(key)
-        return state
+        state, obs = self.env.reset(key)
+        return state, self._sense(state, obs)
+
+    def _sense(self, state: Any, obs: jax.Array) -> jax.Array:
+        from sdc.gpu.memory import answers
+
+        return jnp.concatenate([obs, answers(state)], axis=1) if self.told else obs
 
     def spread(self, state: Any, key: jax.Array) -> Any:
         return state._replace(steps=jax.random.randint(key, (self.copies,), 0, self.max_steps))
@@ -165,5 +173,6 @@ class Cars:
         reward = out.terms @ self.weights
         # `final_obs` still has the scan from before, so it is only for drives that ended
         over = out.terminated | out.truncated
-        last = jnp.where(over[:, None], out.final_obs, out.obs)
-        return cars, Happened(out.obs, last, reward, out.terminated, out.truncated)
+        obs = self._sense(cars, out.obs)
+        last = jnp.where(over[:, None], self._sense(state, out.final_obs), obs)
+        return cars, Happened(obs, last, reward, out.terminated, out.truncated)

@@ -4,7 +4,6 @@ every task. It can remember, with an LSTM that learns by guessing what it will s
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
 from typing import Any
 
 import jax
@@ -100,8 +99,7 @@ class Learner:
         per_step = n * s.updates_per_batch / s.batch
         self.steps, self.updates = max(1, round(1 / per_step)), max(1, round(per_step))
         self._round = jax.jit(self._play_and_learn)
-        self._test = jax.jit(partial(self._play_test, self.exam))
-        self._test_practised = jax.jit(partial(self._play_test, self.task))
+        self._test = jax.jit(self._play_test)
 
     # --- playing ---
 
@@ -263,9 +261,9 @@ class Learner:
 
     # --- testing ---
 
-    def _play_test(self, t: Task, c: Carry, key: jax.Array) -> tuple[jax.Array, jax.Array]:
+    def _play_test(self, c: Carry, key: jax.Array) -> tuple[jax.Array, jax.Array]:
         """The first try of every copy without exploring: its reward, and whether it failed."""
-        n = t.copies
+        t, n = self.exam, self.exam.copies
         k1, k2 = jax.random.split(key)
         state, obs = t.reset(k1)
         now = self._moment(obs, jnp.zeros((n, t.actions)))
@@ -291,8 +289,7 @@ class Learner:
         return total.mean(), failed.mean()
 
     def run(self, steps: int, seed: int = 0, tests: int = 10) -> list[dict[str, float]]:
-        """Practise for `steps` in all, tested `tests` times along the way on new starts. With an
-        exam it is tested on what it practised too, to see how much it only knows by heart."""
+        """Practise for `steps` in all, tested `tests` times along the way on new starts."""
         c = self.start(jax.random.key(seed))
         rounds = max(1, round(steps / tests / (self.steps * self.task.copies)))
         out = []
@@ -301,8 +298,5 @@ class Learner:
             total, failed = self._test(c, jax.random.key(1_000_000 + k))
             done = int(np.asarray(c["at"])) * self.task.copies
             out.append({"steps": done, "reward": float(total), "failed": float(failed)})
-            if self.exam is not self.task:
-                total, failed = self._test_practised(c, jax.random.key(2_000_000 + k))
-                out[-1] |= {"practised_reward": float(total), "practised_failed": float(failed)}
         self.carry = c
         return out

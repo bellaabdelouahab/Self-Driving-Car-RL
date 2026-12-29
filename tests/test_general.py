@@ -36,9 +36,16 @@ def test_it_drives_the_car_too() -> None:
     assert np.isfinite(results[0]["reward"])
 
 
-def test_with_an_exam_it_is_also_tested_on_what_it_practised() -> None:
-    results = Learner(tasks.Pendulum(8), SMALL, exam=tasks.Pendulum(4)).run(400, tests=1)
-    assert {"failed", "reward", "practised_failed", "practised_reward"} <= results[0].keys()
+def test_a_told_car_senses_its_grip_until_the_end_of_a_drive() -> None:
+    task = tasks.Cars(car().env, told=True)
+    state, obs = task.reset(jax.random.key(0))
+    assert obs.shape == (8, task.senses)
+    state = state._replace(
+        grip=jnp.full(8, 0.6, state.grip.dtype), steps=jnp.full(8, task.max_steps - 1)
+    )
+    _, out = task.step(state, jnp.zeros((8, 3)), jax.random.key(1))
+    assert out.out_of_time.all()
+    assert np.asarray(out.last_obs)[:, task.env.obs_size] == pytest.approx(-0.4)
 
 
 def test_running_mean_and_spread_match_numpy() -> None:
