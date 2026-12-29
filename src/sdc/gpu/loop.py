@@ -65,8 +65,9 @@ class Loop:
         updates = round(max(s.transitions - s.sac.learning_starts, 0) * s.sac.replay_ratio)
         inputs = self.senses + env.context_size
         self.sac = SAC(
-            inputs, s.sac, gpu.final_learning_rate, updates, gpu.average_critics, gpu.adam_beta2
-        )
+            inputs, s.sac, gpu.final_learning_rate, updates, gpu.average_critics, gpu.adam_beta2,
+            gpu.entropy_reward,
+        )  # fmt: skip
         self.keep = gpu.average_driver
         self.updates_per_call = max(1, round(env.n * gpu.steps_per_call * s.sac.replay_ratio))
         self.fixed_weights = jnp.broadcast_to(
@@ -78,6 +79,11 @@ class Loop:
         """Everything at the start of a run. `stage` is the curriculum's, if there is one."""
         n = self.env.n
         cars, obs = self.env.reset(key)
+        if self.gpu.spread_starts:
+            age = jax.random.randint(
+                jax.random.fold_in(key, 5), (n,), 0, self.env.settings.max_steps
+            )
+            cars = cars._replace(steps=age)
         carry: Carry = {
             "cars": cars,
             "obs": obs,

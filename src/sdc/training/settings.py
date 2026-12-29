@@ -38,6 +38,13 @@ class GpuSettings(Settings):
     # changes a lot from one update to the next. The share of the average each update keeps:
     # 0.9999 averages over about 10,000 updates. 0 = off
     average_driver: float = 0.0
+    # SAC pays a driver for acting at random, on every step. With a driver that has become precise
+    # that turns into a cost of staying alive, and crashing gets cheaper. False = the critics
+    # judge the real points only (arxiv.org/abs/2201.12434)
+    entropy_reward: bool = True
+    # begin a run with every car somewhere in the middle of its drive, so they don't all run out
+    # of time in the same step and fill the replay with the same part of a drive
+    spread_starts: bool = False
 
     def validate(self) -> None:
         if self.cars < 1 or self.steps_per_call < 1:

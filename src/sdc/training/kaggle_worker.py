@@ -6,8 +6,9 @@ checks its own hash, installs `sdc` at the exact commit, trains headless, and zi
 folder into the platform's output folder, where `sdc import <name>.zip` picks it up. Running
 it again resumes the same runs.
 
-Several runs (`--settings`/`--run` given more than once) train side by side, one per GPU, and
-every line they print shows up live in the notebook's log, prefixed with the run's name.
+Several runs (`--settings`/`--run` given more than once) train side by side, one per GPU, the
+rest waiting their turn. Every line they print shows up live in the notebook's log, prefixed with
+the run's name.
 """
 
 from __future__ import annotations
@@ -71,28 +72,21 @@ def install(repo: str, commit: str, no_deps: bool) -> None:
     subprocess.run([sys.executable, "-m", "pip", *command], check=True)
 
 
-def start(
-    run: str, settings: Path, env: dict[str, str], seconds: float | None, out: Path
-) -> tuple[subprocess.Popen[str], threading.Thread]:
-    """`sdc train` in the background, its output copied live to the log and to `run`.log."""
-    train = [sys.executable, "-m", "sdc", "train", run, "--settings", str(settings)]
+def train(run: str, settings: Path, env: dict[str, str], seconds: float | None, out: Path) -> int:
+    """`sdc train`, its output copied live to the log and to `run`.log. Returns its exit code."""
+    command = [sys.executable, "-m", "sdc", "train", run, "--settings", str(settings)]
     if seconds:
-        train = ["timeout", "--signal=INT", str(int(seconds)), *train]  # INT: it checkpoints
+        command = ["timeout", "--signal=INT", str(int(seconds)), *command]  # INT: it checkpoints
     child = subprocess.Popen(
-        train, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     )
-
-    def tee() -> None:
-        assert child.stdout is not None
-        with open(out / f"{run}.log", "w") as log:
-            for line in child.stdout:
-                log.write(line)
-                log.flush()
-                print(f"[{run}] {line.rstrip()}", flush=True)
-
-    copier = threading.Thread(target=tee)
-    copier.start()
-    return child, copier
+    assert child.stdout is not None
+    with open(out / f"{run}.log", "w") as log:
+        for line in child.stdout:
+            log.write(line)
+            log.flush()
+            print(f"[{run}] {line.rstrip()}", flush=True)
+    return child.wait()
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -131,21 +125,25 @@ def main(argv: list[str] | None = None) -> None:
     env = {**os.environ, "SDC_DATA_DIR": str(data), "TF_CPP_MIN_LOG_LEVEL": "3"}
     if args.bench:
         subprocess.run([sys.executable, "-m", "sdc", "bench", "--train"], check=True, env=env)
-    children = []
-    for i, (run, path) in enumerate(zip(args.run, args.settings, strict=True)):
-        settings = settings_file(path, args.repo, args.commit, out)
-        own = dict(env, CUDA_VISIBLE_DEVICES=str(i % count)) if count else env
-        children.append((run, *start(run, settings, own, args.seconds, out)))
-    failed = []
-    for run, child, copier in children:
-        code = child.wait()
-        copier.join()
-        if code not in (0, 124, 130):  # 124/130: stopped by --seconds, after a checkpoint
-            failed.append(f"{run} (exit {code})")
-    for run, _, _ in children:
-        if (data / "runs" / run).is_dir():
-            archive = shutil.make_archive(str(out / run), "zip", data / "runs", run)
-            print(f"done: download {archive} and run `sdc import {Path(archive).name}`")
+    files = [settings_file(path, args.repo, args.commit, out) for path in args.settings]
+    runs = list(zip(args.run, files, strict=True))
+    failed: list[str] = []
+
+    def one_after_another(gpu: int) -> None:
+        own = dict(env, CUDA_VISIBLE_DEVICES=str(gpu)) if count else env
+        for run, settings in runs[gpu :: max(count, 1)]:
+            code = train(run, settings, own, args.seconds, out)
+            if code not in (0, 124, 130):  # 124/130: stopped by --seconds, after a checkpoint
+                failed.append(f"{run} (exit {code})")
+            if (data / "runs" / run).is_dir():
+                archive = shutil.make_archive(str(out / run), "zip", data / "runs", run)
+                print(f"done: download {archive} and run `sdc import {Path(archive).name}`")
+
+    lanes = [threading.Thread(target=one_after_another, args=(k,)) for k in range(max(count, 1))]
+    for lane in lanes:
+        lane.start()
+    for lane in lanes:
+        lane.join()
     if failed:
         sys.exit("failed: " + ", ".join(failed))
 

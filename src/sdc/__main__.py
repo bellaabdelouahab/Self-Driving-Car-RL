@@ -57,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     cloud.add_argument("--commit", default="origin/main", help="pushed commit to train with")
     cloud.add_argument("--seconds", type=float, help="stop each run after this long")
     cloud.add_argument(
-        "--kaggle", action="store_true", help="push to Kaggle (two T4s), one run per GPU"
+        "--kaggle", action="store_true", help="push to Kaggle (two T4s), one run at a time on each"
     )
     cloud.add_argument("--kernel", help="Kaggle kernel name (default: sdc-<first run>)")
     cloud.add_argument(

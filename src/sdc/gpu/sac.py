@@ -98,6 +98,7 @@ class SAC:
         decay_updates: int = 0,
         average_critics: bool = False,
         beta2: float = 0.999,
+        entropy_reward: bool = True,
     ) -> None:
         """With `final_learning_rate`, the rate falls on a cosine to it over `decay_updates`
         (each optimiser counts its own steps, so resuming carries on along the curve)."""
@@ -105,6 +106,7 @@ class SAC:
         self.inputs = inputs
         self.join = jnp.add if average_critics else jnp.minimum
         self.share = 0.5 if average_critics else 1.0
+        self.entropy_reward = entropy_reward
         clip = optax.clip_by_global_norm(settings.grad_clip)
         lr: float | optax.Schedule = settings.learning_rate
         if final_learning_rate is not None and decay_updates > 0:
@@ -151,7 +153,9 @@ class SAC:
         s, k1, k2 = self.s, *jax.random.split(key)
         alpha = jnp.exp(st.log_alpha)
         a_next, logp_next = self.policy(st.actor, b.x_next, k1)
-        q_next = self._q(st.targets, b.x_next, a_next) - alpha * logp_next
+        q_next = self._q(st.targets, b.x_next, a_next)
+        if self.entropy_reward:
+            q_next = q_next - alpha * logp_next
         y = jax.lax.stop_gradient(b.reward + s.gamma * (1.0 - b.done) * q_next)
         xa = jnp.concatenate([b.x, b.action], axis=-1)
 

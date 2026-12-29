@@ -10,7 +10,7 @@ jnp = pytest.importorskip("jax.numpy")
 
 from sdc.gpu.env import GpuEnv  # noqa: E402
 from sdc.gpu.physics import Cars, rear_slip_angle  # noqa: E402
-from sdc.gpu.sac import SAC, keras_weights  # noqa: E402
+from sdc.gpu.sac import SAC, Batch, keras_weights  # noqa: E402
 from sdc.simulator.car import Car  # noqa: E402
 from sdc.simulator.car_condition import (  # noqa: E402
     BRAKE_FAILURE,
@@ -520,3 +520,36 @@ def test_some_drives_can_start_on_the_move() -> None:
     assert np.abs(np.asarray(cars.steer)[moving]).max() > 0.9 * env.params.max_steer
     cars, out = jax.jit(env.step)(cars, jnp.zeros((512, 3)), jax.random.key(1))
     assert np.isfinite(np.asarray(out.obs)).all()
+
+
+def test_without_the_entropy_reward_critics_judge_real_points_only() -> None:
+    """A driver whose life is worth nothing: the usual SAC target drifts below zero."""
+    from sdc.drivers.sac import SACSettings
+
+    s = SACSettings(hidden=(16,), batch_size=32, learning_rate=3e-3, gamma=0.5, tau=0.5)
+    acted = jax.random.uniform(jax.random.key(1), (32, 3), minval=-1.0)
+    x, nothing = jnp.ones((32, 4)), jnp.zeros(32)
+    b = Batch(x, acted, nothing, x, nothing)
+    values = {}
+    for kind in (True, False):
+        agent = SAC(4, s, entropy_reward=kind)
+        st = agent.init(jax.random.key(0))
+        st = st._replace(log_alpha=jnp.log(0.5))
+        update = jax.jit(agent.update)
+        for k in range(600):
+            st, stats = update(st, b, jax.random.key(k))
+        values[kind] = float(stats[1])
+    assert abs(values[False]) < 0.1 < abs(values[True])
+
+
+def test_spread_starts_put_cars_all_along_their_drives() -> None:
+    from sdc.gpu.loop import Loop
+    from sdc.training.settings import TrainSettings
+
+    with open("experiments/drift.json") as f:
+        s = TrainSettings.from_dict(json.load(f))
+    assert s.jax is not None
+    s = s.replace(jax=s.jax.replace(cars=256, spread_starts=True))
+    env = GpuEnv(Car.builtin(s.car), TrackPool(1, seed=0).tracks, s.env, 256)
+    ages = np.asarray(Loop(env, s, s.jax).start(jax.random.key(0), None)["cars"].steps)
+    assert ages.min() < 0.05 * s.env.max_steps < 0.95 * s.env.max_steps < ages.max()
