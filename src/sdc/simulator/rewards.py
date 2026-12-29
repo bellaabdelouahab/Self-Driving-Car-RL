@@ -81,11 +81,14 @@ class DriftSettings(Settings):
     slip_over_deg: float = 0.0
     cap: float = 1.5  # a full drift pays this many times what clean progress pays
     spin_deg: float = 60.0  # body slip that ends the episode as a crash
-    # sliding pays only where the track bends, and costs as much on the straights
+    # sliding pays only where the track bends (on the straights, see `straight_cost`)
     corners_only: bool = False
     # ... and only with the tail on the outside of the corner, as a drift goes; the wrong way
     # round costs like sliding on a straight. Needs `corners_only`
     tail_out: bool = False
+    # what sliding on a straight costs, as a share of what it earns in a corner. 0 = it just
+    # earns nothing: a drift starts before its corner and ends after it, and tyres always slip a bit
+    straight_cost: float = 1.0
     # a slide whose angle swings this fast (degrees a second) earns nothing, half as fast half
     # as much: one smooth slide beats several short ones. 0 = off
     swing_deg_s: float = 0.0
@@ -97,6 +100,8 @@ class DriftSettings(Settings):
             raise SettingsError("need slip_max_deg <= slip_over_deg < spin_deg")
         if self.cap <= 0 or self.spin_deg <= 0:
             raise SettingsError("cap and spin_deg must be positive")
+        if self.straight_cost < 0:
+            raise SettingsError("straight_cost can't be negative")
         if self.swing_deg_s < 0:
             raise SettingsError("swing_deg_s can't be negative")
 
@@ -131,7 +136,7 @@ def drift_term(
         bend = bends.max(axis=1)
         if s.tail_out:
             bend = np.where(rear_slip > 0, bends[:, 0], bends[:, 1])
-        term = term * (2 * bend - 1)
+        term = term * (bend - s.straight_cost * (1 - bend))
     if s.swing_deg_s > 0 and swing is not None:  # sliding where it costs still costs in full
         steady = np.clip(1 - np.abs(swing) / math.radians(s.swing_deg_s), 0, 1)
         term = np.where(term > 0, term * steady, term)

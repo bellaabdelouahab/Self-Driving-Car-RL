@@ -65,7 +65,7 @@
       "speed": 0.0,
       "time": 0.15,
       "crash": 30.0,
-      "drift": 1.2,
+      "drift": 4.0,
       "jerk": 0.3,
       "g_force": 0.0,
       "wall": 2.0
@@ -79,7 +79,8 @@
       "corners_only": true,
       "tail_out": false,
       "slip_over_deg": 0.0,
-      "swing_deg_s": 150.0
+      "swing_deg_s": 400.0,
+      "straight_cost": 0.0
     },
     "randomise": {
       "schema": 1,

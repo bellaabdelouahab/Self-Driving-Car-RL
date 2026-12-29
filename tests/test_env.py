@@ -106,6 +106,11 @@ def test_drifting_can_pay_in_corners_only():
     for bends, want in ((left, [full, -full]), (right, [-full, full])):
         term = rewards.drift_term(both_ways, vx[:2], progress[:2], True, 1.5, 0.05, s, bends)
         assert term.tolist() == pytest.approx(want)
+    # with no cost on straights, sliding there is worth nothing either way
+    free = s.replace(tail_out=False, straight_cost=0.0)
+    straight = np.zeros((2, 2))
+    term = rewards.drift_term(both_ways, vx[:2], progress[:2], True, 1.5, 0.05, free, straight)
+    assert term.tolist() == [0, 0]
     # too much angle pays less and less
     deep = s.replace(slip_max_deg=25.0, slip_over_deg=40.0, spin_deg=60.0)
     angles = np.radians([30.0, 50.0, 60.0])

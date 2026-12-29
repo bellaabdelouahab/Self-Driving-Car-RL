@@ -399,7 +399,7 @@ class GpuEnv:
             bend = jnp.maximum(left, right)
             if d.tail_out:
                 bend = jnp.where(rear_slip > 0, left, right)
-            drift = drift * (2 * bend - 1)
+            drift = drift * (bend - d.straight_cost * (1 - bend))
         if d.swing_deg_s > 0:
             swing = (rear_slip - rear_slip_angle(before, p.lr)) / self.agent_dt
             steady = jnp.clip(1 - jnp.abs(swing) / math.radians(d.swing_deg_s), 0.0, 1.0)
