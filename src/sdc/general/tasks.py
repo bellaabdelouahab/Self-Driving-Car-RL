@@ -163,4 +163,7 @@ class Cars:
     def step(self, state: Any, action: jax.Array, key: jax.Array) -> tuple[Any, Happened]:
         cars, out = self.env.step(state, action, key)
         reward = out.terms @ self.weights
-        return cars, Happened(out.obs, out.final_obs, reward, out.terminated, out.truncated)
+        # `final_obs` still has the scan from before, so it is only for drives that ended
+        over = out.terminated | out.truncated
+        last = jnp.where(over[:, None], out.final_obs, out.obs)
+        return cars, Happened(out.obs, last, reward, out.terminated, out.truncated)

@@ -89,3 +89,17 @@ def test_tries_can_begin_all_along_their_time() -> None:
     task = tasks.Pendulum(200)
     _, ages = Learner(task, SMALL.replace(spread_starts=True)).start(jax.random.key(0))["state"]
     assert int(ages.min()) < 20 < 180 < int(ages.max())
+
+
+@pytest.mark.parametrize("make", [lambda: tasks.BlindPendulum(8), lambda: tasks.Drone(8), car])
+def test_what_it_sees_next_is_what_it_then_sees(make) -> None:
+    """Unless the try ended, the last thing a step shows is what the next step starts from."""
+    task = make()
+    state, _ = task.reset(jax.random.key(0))
+    step, compared = jax.jit(task.step), 0
+    for i in range(20):
+        state, out = step(state, jnp.full((task.copies, task.actions), 0.2), jax.random.key(i))
+        on = ~np.asarray(out.failed | out.out_of_time)
+        compared += on.sum()
+        assert np.array_equal(np.asarray(out.last_obs)[on], np.asarray(out.obs)[on])
+    assert compared > 20
