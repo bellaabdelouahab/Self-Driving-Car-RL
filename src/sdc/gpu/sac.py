@@ -99,11 +99,12 @@ class SAC:
         average_critics: bool = False,
         beta2: float = 0.999,
         entropy_reward: bool = True,
+        controls: int = CONTROLS,
     ) -> None:
         """With `final_learning_rate`, the rate falls on a cosine to it over `decay_updates`
         (each optimiser counts its own steps, so resuming carries on along the curve)."""
         self.s = settings
-        self.inputs = inputs
+        self.inputs, self.controls = inputs, controls
         self.join = jnp.add if average_critics else jnp.minimum
         self.share = 0.5 if average_critics else 1.0
         self.entropy_reward = entropy_reward
@@ -117,12 +118,12 @@ class SAC:
             )
         self.learning_rate = lr
         self.opt = optax.chain(clip, optax.adam(lr, b2=beta2))
-        self.target_entropy = -float(CONTROLS)
+        self.target_entropy = -float(controls)
 
     def init(self, key: jax.Array) -> State:
         s, k = self.s, jax.random.split(key, 3)
-        actor = init_mlp(k[0], self.inputs, 2 * CONTROLS, s.hidden)
-        critics = tuple(init_mlp(k[i], self.inputs + CONTROLS, 1, s.hidden) for i in (1, 2))
+        actor = init_mlp(k[0], self.inputs, 2 * self.controls, s.hidden)
+        critics = tuple(init_mlp(k[i], self.inputs + self.controls, 1, s.hidden) for i in (1, 2))
         log_alpha = jnp.log(jnp.asarray(s.initial_alpha))
         return State(
             actor, critics, jax.tree.map(jnp.copy, critics), log_alpha,  # type: ignore[arg-type]

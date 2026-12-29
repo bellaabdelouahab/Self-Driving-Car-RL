@@ -1,0 +1,65 @@
+"""The same learner with the same settings on every task: `python -m sdc.general --out x.jsonl`.
+
+Adds one line of JSON per run: the task, the kind of memory, the seed, and every test."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+from sdc.general import tasks
+from sdc.general.learner import Learner, LearnerSettings
+
+COPIES = 256
+STEPS = {"Pendulum": 500_000, "BlindPendulum": 500_000, "Drone": 1_000_000}
+CAR_STEPS = 6_000_000
+KINDS = {"now": {}, "looks": {"looks": 4}, "memory": {"memory": 256}}
+
+
+def cars(path: str, seed: int) -> tuple[tasks.Task, tasks.Task]:
+    """The car with the settings in the file at `path`, and an exam on roads it hasn't seen."""
+    from sdc.gpu.env import GpuEnv
+    from sdc.simulator.car import Car
+    from sdc.simulator.random_tracks import TrackPool
+    from sdc.training.settings import TrainSettings
+
+    s = TrainSettings.load(Path(path))
+    car = Car.builtin(s.car)
+    practice = TrackPool(s.train_tracks, seed=seed, settings=s.tracks).tracks
+    new = TrackPool(32, seed=50_000, settings=s.tracks).tracks
+    return tasks.Cars(GpuEnv(car, practice, s.env, COPIES)), tasks.Cars(
+        GpuEnv(car, new, s.env, COPIES)
+    )
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--tasks", nargs="+", default=list(STEPS), help="names, or car settings files")
+    p.add_argument("--kinds", nargs="+", default=list(KINDS), choices=list(KINDS))
+    p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
+    p.add_argument("--steps", type=int, help="of practice, instead of the task's own")
+    p.add_argument("--tests", type=int, default=10)
+    p.add_argument("--out", type=Path, required=True)
+    args = p.parse_args()
+    for seed in args.seeds:
+        for name in args.tasks:
+            exam: tasks.Task | None = None
+            task: tasks.Task
+            if name in STEPS:
+                task, steps = getattr(tasks, name)(COPIES), STEPS[name]
+            else:
+                (task, exam), steps = cars(name, seed), CAR_STEPS
+            for kind in args.kinds:
+                began = time.time()
+                learner = Learner(task, LearnerSettings().replace(**KINDS[kind]), exam)
+                tests = learner.run(args.steps or steps, seed, args.tests)
+                row = {"task": Path(name).stem, "kind": kind, "seed": seed, "tests": tests}
+                with open(args.out, "a") as f:
+                    f.write(json.dumps({**row, "seconds": round(time.time() - began)}) + "\n")
+                print(json.dumps({**row, "tests": tests[-1]}), flush=True)
+
+
+if __name__ == "__main__":
+    main()
