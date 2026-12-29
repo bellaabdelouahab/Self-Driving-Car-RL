@@ -52,8 +52,9 @@ class SACSettings(Settings):
     learning_starts: int = 10_000  # transitions of random driving before the first update
     replay_ratio: float = 0.25  # gradient updates per transition
     # where the handbrake sits for a neutral actor output: "off" (the lower half of its range
-    # is off) or "half", schema 1's mapping, which made every policy fight a half-pulled brake
-    handbrake_rest: Literal["off", "half"] = "off"
+    # is off) or "half", schema 1's mapping, which made every policy fight a half-pulled brake.
+    # "never": the driver has no handbrake and controls its slides with gas, brake and steering
+    handbrake_rest: Literal["off", "half", "never"] = "off"
     tau: float = 0.005  # how fast the target critics follow
     # rewards are ~0.015 per step of good driving; scaled up they stand out from the
     # entropy bonus and the critics' noise (the same problem DDQN had)
@@ -76,7 +77,10 @@ class SACSettings(Settings):
 def to_env(action: np.ndarray, rest: str = "off") -> np.ndarray:
     """Squashed actions in [-1, 1] to env controls; the handbrake goes to [0, 1]."""
     out = np.array(action, dtype=np.float64, copy=True)
-    out[:, 2] = np.maximum(out[:, 2], 0) if rest == "off" else (out[:, 2] + 1) / 2
+    if rest == "never":
+        out[:, 2] = 0
+    else:
+        out[:, 2] = np.maximum(out[:, 2], 0) if rest == "off" else (out[:, 2] + 1) / 2
     return out
 
 
@@ -84,7 +88,7 @@ def from_env(controls: np.ndarray, rest: str = "off") -> np.ndarray:
     """Env controls back to squashed actions; an unpulled handbrake goes to -1."""
     out = np.array(controls, dtype=np.float32, copy=True)
     pulled = out[:, 2] > 0
-    out[:, 2] = np.where(pulled, out[:, 2] if rest == "off" else 2 * out[:, 2] - 1, -1.0)
+    out[:, 2] = np.where(pulled, 2 * out[:, 2] - 1 if rest == "half" else out[:, 2], -1.0)
     return out
 
 

@@ -29,6 +29,7 @@ def test_handbrake_maps_both_ways():
     assert to_env(squashed)[:, 2] == pytest.approx([0.0, 1.0, 0.4])
     assert from_env(to_env(squashed)) == pytest.approx(squashed)
     assert to_env(np.zeros((1, 3)))[0, 2] == 0.0  # a neutral actor leaves it off
+    assert (to_env(squashed, "never")[:, 2] == 0).all()  # a driver without a handbrake
     old = to_env(squashed, "half")
     assert old[:, 2] == pytest.approx([0.0, 1.0, 0.7])
     assert from_env(old, "half") == pytest.approx(squashed)

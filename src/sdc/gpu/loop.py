@@ -172,9 +172,10 @@ class Loop:
 
     def _to_controls(self, action: jax.Array) -> jax.Array:
         """`sac.to_env`."""
-        brake = action[:, 2]
-        off = self.s.sac.handbrake_rest == "off"
-        return action.at[:, 2].set(jnp.maximum(brake, 0) if off else (brake + 1) / 2)
+        brake, rest = action[:, 2], self.s.sac.handbrake_rest
+        if rest == "never":
+            return action.at[:, 2].set(0.0)
+        return action.at[:, 2].set(jnp.maximum(brake, 0) if rest == "off" else (brake + 1) / 2)
 
     def _remember(self, carry: Carry, happened: dict[str, jax.Array]) -> Carry:
         n = self.env.n
