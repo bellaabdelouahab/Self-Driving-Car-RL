@@ -24,7 +24,7 @@ from sdc.app.camera import Camera
 from sdc.app.clicks import CameraControls, InputRouter, Shortcuts
 from sdc.app.draw_tool import DrawTool
 from sdc.app.hud import HudCard, LapTimer, StatsCard, hud_info
-from sdc.app.keyboard import Keys, Steering
+from sdc.app.keyboard import Keys, Presses, Steering, gas_room, steering_room
 from sdc.app.live_training import STOP_WAIT, LocalTraining
 from sdc.app.loading import DriverLoader
 from sdc.app.menu import BottomMenu
@@ -103,7 +103,7 @@ class Window(pyglet.window.Window):
 
         self.keys = pyglet.window.key.KeyStateHandler()
         self.push_handlers(self.keys)
-        self.steering = Steering()
+        self.steering, self.presses = Steering(), Presses()
         self.sim_time = 0.0  # seconds driven here, for lap times
         self.lap_timer = LapTimer()
         self.camera = Camera(self.width, self.height)
@@ -442,6 +442,11 @@ class Window(pyglet.window.Window):
         if forget is not None:
             forget(cars)
 
+    def _pressed(self) -> Keys:
+        k, key = self.keys, pyglet.window.key
+        names = (key.LEFT, key.RIGHT, key.UP, key.DOWN, key.SPACE)
+        return Keys(*(float(k[name]) for name in names))
+
     def step(self) -> None:
         env = self.env
         context = env.context
@@ -450,9 +455,11 @@ class Window(pyglet.window.Window):
             action = self.agent.choose_action(self.obs, context, deterministic=True)
             actions = self.agent.to_controls(action)
         if self.human:
-            k, key = self.keys, pyglet.window.key
-            pressed = Keys(k[key.LEFT], k[key.RIGHT], k[key.UP], k[key.DOWN], k[key.SPACE])
-            actions[0] = self.steering.controls(pressed, env.agent_dt)
+            st = env.state
+            vx, vy = float(st.vx[0]), float(st.vy[0])
+            room, gas = steering_room(vx, vy, env.params), gas_room(vx, vy, env.params)
+            pressed = self.presses.take(self._pressed())
+            actions[0] = self.steering.controls(pressed, env.agent_dt, room, gas)
         out = env.step(actions)
         if self.recorder is not None:
             self.recorder.record(self.obs, context, actions[0], out)
@@ -506,7 +513,8 @@ class Window(pyglet.window.Window):
             self.camera.angle = 0.0
 
     def animate(self, dt: float) -> None:
-        """60 times a second: the camera glides after the car."""
+        """60 times a second: the camera glides after the car, and the keys are read."""
+        self.presses.add(self._pressed(), dt)
         sc = self.shown()
         i = min(self.focus, sc.n - 1)
         car = np.array([sc.x[i], sc.y[i]])

@@ -34,9 +34,46 @@ def test_steering_turns_gradually_and_centres():
 
     s = Steering(sensitivity=0.5, speed=2.0)
     left = Keys(left=True)
-    assert s.controls(left, 0.1)[0] == pytest.approx(0.2)  # 2 lock/s for 0.1 s
+    assert s.controls(left, 0.1)[0] == pytest.approx(
+        0.1
+    )  # a fifth of the way: 2 a second for 0.1 s
     for _ in range(10):
         s.controls(left, 0.1)
     assert s.angle == pytest.approx(0.5)  # capped by the sensitivity
     s.controls(Keys(), 0.1)
-    assert s.angle == pytest.approx(0.1)  # back towards centre twice as fast
+    assert s.angle == pytest.approx(0.3)  # back towards centre twice as fast
+
+
+def test_a_held_key_presses_the_gas_gradually_and_a_tap_holds_it_part_way():
+    from sdc.app.keyboard import Steering
+
+    s = Steering(pedal_speed=2.5)
+    assert s.controls(Keys(up=1), 0.1)[1] == pytest.approx(0.25)
+    for _ in range(10):
+        s.controls(Keys(up=1), 0.1)
+    assert s.pedal == 1.0
+    for _ in range(40):  # down two thirds of the time: it hovers where pressing and easing meet
+        s.controls(Keys(up=2 / 3), 0.05)
+    assert 0 < s.pedal < 1
+    assert s.controls(Keys(down=1), 0.1)[1] < 0  # the brake bites at once
+
+
+def test_a_tap_between_two_steps_counts():
+    from sdc.app.keyboard import Presses
+
+    presses = Presses()
+    presses.add(Keys(left=1), 0.01)
+    presses.add(Keys(), 0.03)
+    assert presses.take(Keys()).left == pytest.approx(0.25)
+    assert presses.take(Keys(right=1)).right == 1  # nobody looked in between
+
+
+def test_the_arrows_steer_less_at_speed_and_more_into_a_slide():
+    from sdc.app.keyboard import gas_room, steering_room
+
+    p = Car.builtin("drift").params()
+    slow, fast = steering_room(1.0, 0.0, p), steering_room(5.0, 0.0, p)
+    assert slow[0] > fast[0] == fast[1]
+    left, right = steering_room(4.0, 2.0, p)  # sliding to its left
+    assert left > right
+    assert gas_room(4.0, 2.0, p) < gas_room(4.0, 0.0, p)  # so that a held key can't spin it

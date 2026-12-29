@@ -23,11 +23,17 @@ def drive_tab(w: Window) -> Tab:
     def set_speed(value: float) -> None:
         steering.speed = value
 
+    def set_pedals(value: float) -> None:
+        steering.pedal_speed = value
+
     start = BigButton("Stop driving", lambda: w.set_human(not w.human))
     how_far = Slider(
-        "How far it steers", 0.2, 1.0, steering.sensitivity, set_sensitivity, "{:.0%}", 0.05
+        "How far it steers", 0.4, 1.6, steering.sensitivity, set_sensitivity, "{:.0%}", 0.05
     )
     how_fast = Slider("How fast it steers", 0.5, 6.0, steering.speed, set_speed, "{:.1f}", 0.5)
+    pedals = Slider(
+        "How fast the pedals go down", 1.0, 8.0, steering.pedal_speed, set_pedals, "{:.1f}", 0.5
+    )
     recording = Toggle("Record my drive", False, w.set_recording)
     status = note()
 
@@ -42,7 +48,7 @@ def drive_tab(w: Window) -> Tab:
     body = Column(
         Label("Space pulls the handbrake", DIM),
         start,
-        more(w, Column(how_far, how_fast, recording, status)),
+        more(w, Column(how_far, how_fast, pedals, recording, status)),
     )
     return Tab(
         "Drive",
