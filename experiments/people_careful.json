@@ -1,12 +1,12 @@
 {
   "schema": 1,
-  "transitions": 60000000,
+  "transitions": 30000000,
   "seed": 0,
   "car": "drifter",
   "train_tracks": 128,
   "eval_tracks": 8,
   "eval_cars": 8,
-  "eval_every": 4000000,
+  "eval_every": 3000000,
   "eval_seconds": 60.0,
   "safety": null,
   "checkpoint_every": 10000000,
@@ -43,7 +43,7 @@
     "collision_spacing": 0.02,
     "lidar": {
       "schema": 1,
-      "beams": 32,
+      "beams": 48,
       "fov_deg": 360,
       "max_range": 10.0,
       "noise": 0.01,

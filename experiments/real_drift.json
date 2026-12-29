@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "transitions": 60000000,
+  "transitions": 40000000,
   "seed": 0,
   "car": "drift",
   "train_tracks": 128,
@@ -64,7 +64,7 @@
       "speed": 0.0,
       "time": 0.15,
       "crash": 30.0,
-      "drift": 1.0,
+      "drift": 2.5,
       "jerk": 0.3,
       "g_force": 0.0,
       "wall": 2.0
