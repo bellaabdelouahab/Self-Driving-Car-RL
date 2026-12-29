@@ -46,7 +46,10 @@ def clearance(
     asks for, or the one it is driving now. `reach` (cars,) widens the path by how far
     something could walk into it meanwhile."""
     angles, d = env.senses.lidar.angles, env.senses.scan
-    px, py = d * np.cos(angles), d * np.sin(angles)
+    mx, my = env.senses.lidar.mount
+    front = float(np.max(env.car.footprint[:, 0]))
+    # from the nose: what is beside the car isn't ahead of it
+    px, py = mx - front + d * np.cos(angles), my + d * np.sin(angles)
     if steer is None:
         curvature = env.state.yaw_rate / np.maximum(env.state.vx, 0.5)
     else:

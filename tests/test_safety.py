@@ -199,3 +199,15 @@ def test_a_wide_beam_never_misses_someone_between_two_beams():
         near = [np.array([[pose.x + np.cos(a), pose.y + np.sin(a), 0.02]]) for a in spots]
         seen[wide] = np.mean([(lidar.scan(track, car, discs=d) < free - 0.1).any() for d in near])
     assert seen[True] == 1 and seen[False] < 0.7
+
+
+def test_a_sensor_in_the_middle_of_the_car_brakes_like_one_on_its_nose():
+    around = LidarSettings(noise=0.0, scan_hz=20.0, fov_deg=360, mount=(0.0, 0.0))
+    s = EnvSettings(cars=2, both_directions=False, lidar=around)
+    for x, stops in ((10.0, False), (28.0, True)):  # walls beside it, then the end of the road
+        env = BatchedEnv(Car.builtin(), LANE, s, seed=0)
+        env.reset()
+        env.state.x[:], env.state.y[:], env.state.yaw[:] = x, 0.0, 0.0
+        env.state.vx[:] = 4.0
+        env.step(np.zeros((2, 3)))
+        assert guard(env, np.zeros((2, 3)), SafetySettings())[1].all() == stops
