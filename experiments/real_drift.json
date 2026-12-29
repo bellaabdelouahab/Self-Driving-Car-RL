@@ -24,7 +24,8 @@
     "average_critics": true,
     "adam_beta2": 0.95,
     "moving_start": 0.3,
-    "average_driver": 0.9999
+    "average_driver": 0.9999,
+    "spread_starts": true
   },
   "env": {
     "schema": 1,
@@ -142,8 +143,8 @@
     "schema": 2,
     "gamma": 0.995,
     "learning_rate": 0.0003,
-    "batch_size": 1024,
-    "replay_size": 2000000,
+    "batch_size": 4096,
+    "replay_size": 4915200,
     "learning_starts": 200000,
     "replay_ratio": 0.015625,
     "handbrake_rest": "never",
