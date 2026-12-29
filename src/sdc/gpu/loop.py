@@ -67,6 +67,7 @@ class Loop:
         self.sac = SAC(
             inputs, s.sac, gpu.final_learning_rate, updates, gpu.average_critics, gpu.adam_beta2
         )
+        self.keep = gpu.average_driver
         self.updates_per_call = max(1, round(env.n * gpu.steps_per_call * s.sac.replay_ratio))
         self.fixed_weights = jnp.broadcast_to(
             jnp.asarray(s.env.rewards.vector(), jnp.float32), (env.n, len(rewards.TERMS))
@@ -87,6 +88,8 @@ class Loop:
             "size": jnp.zeros((), jnp.int32),  # rows filled
             "key": jax.random.fold_in(key, 2),  # where random numbers come from
         }
+        if self.keep > 0:
+            carry["average"] = jax.tree.map(jnp.copy, carry["sac"].actor)
         if stage is not None:
             carry["stage"] = jnp.asarray(stage, jnp.int32)
             carry["weights"] = self.goal_weights(stage, jax.random.fold_in(key, 3))
@@ -202,16 +205,23 @@ class Loop:
         return carry, jnp.full(len(self.learned), jnp.nan)
 
     def _learn(self, carry: Carry) -> tuple[Carry, jax.Array]:
-        def one(now: tuple[Any, jax.Array], _: None) -> tuple[Any, jax.Array]:
-            state, key = now
+        def one(now: tuple[Any, Any, jax.Array], _: None) -> tuple[Any, jax.Array]:
+            state, average, key = now
             key, k_rows, k_sac, k_share, k_goal = jax.random.split(key, 5)
             batch = self._sample(carry, k_rows, k_share, k_goal)
             state, stats = self.sac.update(state, batch, k_sac)
-            return (state, key), stats
+            if average is not None:
+                keep = self.keep
+                average = jax.tree.map(
+                    lambda a, new: keep * a + (1 - keep) * new, average, state.actor
+                )
+            return (state, average, key), stats
 
-        now = (carry["sac"], carry["key"])
-        (state, key), stats = jax.lax.scan(one, now, None, self.updates_per_call)
+        now = (carry["sac"], carry.get("average"), carry["key"])
+        (state, average, key), stats = jax.lax.scan(one, now, None, self.updates_per_call)
         carry, learned = {**carry, "sac": state, "key": key}, stats.mean(axis=0)
+        if average is not None:
+            carry["average"] = average
         if self.memory is not None:
             carry, wrong = self._learn_the_car(self.memory, carry)
             learned = jnp.append(learned, wrong)

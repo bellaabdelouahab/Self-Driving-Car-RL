@@ -90,6 +90,8 @@ class GpuTrainer:
             self._resume(checkpoint)
         elif s.init_from is not None:
             self.carry["sac"] = networks_of(s.init_from, self.carry, self.player)
+            if "average" in self.carry:
+                self.carry["average"] = jax.tree.map(jnp.copy, self.carry["sac"].actor)
             log.info("starting from the networks of %s", s.init_from)
 
     def _make_player(self) -> keras_sac.SAC:
@@ -157,7 +159,7 @@ class GpuTrainer:
     def _start_exam(self) -> None:
         """Send the driver, as it is now, to its exam."""
         self._finish_exam()  # one at a time
-        actor = keras_weights(self.carry["sac"].actor)
+        actor = keras_weights(self.carry.get("average", self.carry["sac"].actor))
         memory = None
         if self.loop.memory is not None:
             memory = self.loop.memory.for_the_app(self.carry["memory"])

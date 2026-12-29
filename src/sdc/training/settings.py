@@ -34,6 +34,10 @@ class GpuSettings(Settings):
     # driver that always starts from standing still sees only what it already knows to do
     moving_start: float = 0.0
     adam_beta2: float = 0.999
+    # test and save a running average of the driver instead of how it is at that moment, which
+    # changes a lot from one update to the next. The share of the average each update keeps:
+    # 0.9999 averages over about 10,000 updates. 0 = off
+    average_driver: float = 0.0
 
     def validate(self) -> None:
         if self.cars < 1 or self.steps_per_call < 1:
@@ -44,6 +48,8 @@ class GpuSettings(Settings):
             raise SettingsError("jax: adam_beta2 must be between 0 and 1")
         if not 0 <= self.moving_start <= 1:
             raise SettingsError("jax: moving_start must be between 0 and 1")
+        if not 0 <= self.average_driver < 1:
+            raise SettingsError("jax: average_driver must be at least 0 and below 1")
 
 
 @dataclass(frozen=True)

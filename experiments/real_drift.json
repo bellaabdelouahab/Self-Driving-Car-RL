@@ -23,7 +23,8 @@
     "final_learning_rate": 3e-05,
     "average_critics": true,
     "adam_beta2": 0.95,
-    "moving_start": 0.3
+    "moving_start": 0.3,
+    "average_driver": 0.9999
   },
   "env": {
     "schema": 1,
@@ -66,7 +67,7 @@
       "time": 0.15,
       "crash": 30.0,
       "drift": 6.0,
-      "jerk": 0.3,
+      "jerk": 1.0,
       "g_force": 0.0,
       "wall": 2.0
     },

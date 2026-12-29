@@ -241,7 +241,7 @@ def test_trains_and_saves_a_policy(tmp_path) -> None:
         checkpoint_every=1_500,
         log_every=1_000,
         eval_seconds=2.0,
-        jax=s.jax.replace(cars=16, steps_per_call=4),
+        jax=s.jax.replace(cars=16, steps_per_call=4, average_driver=0.9),
         sac=s.sac.replace(batch_size=64, replay_size=4_000, learning_starts=500),
     )
     GpuTrainer(tmp_path / "run", s).run()
@@ -249,6 +249,10 @@ def test_trains_and_saves_a_policy(tmp_path) -> None:
     assert len((tmp_path / "run" / "eval.csv").read_text().splitlines()) == 3
     again = GpuTrainer(tmp_path / "run")  # resumes from the checkpoint
     assert again.transitions >= 3_000
+    # the averaged driver follows the one that learns, a little behind
+    average, now = (jax.tree.leaves(again.carry[k]) for k in ("average", "sac"))
+    behind = max(float(np.abs(a - b).max()) for a, b in zip(average, now, strict=False))
+    assert 0 < behind < 0.1
 
 
 def test_learning_rate_decays_to_final() -> None:
