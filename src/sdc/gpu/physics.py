@@ -135,7 +135,7 @@ def _power_slide(c: Cars, steer, drive, pull, slip_f, slip_r, p, mu, dt: float):
     width, sensitivity, _, bias, wheel_mass, front_grip = p[20:26]
     u, v, r = c.vx, c.vy, c.yaw_rate
     push = jnp.maximum(1 - c.wheel / _free_speed(max_speed, max_accel, drag), 0.0)
-    motor = mass * max_accel * jnp.clip(drive, 0.0, 1.0) * push
+    motor = mass * max_accel * jnp.clip(drive, 0.0, 1.0) * push * (1 - pull)
     brake = mass * max_brake * jnp.clip(-drive, 0.0, 1.0)
 
     weight = mass * GRAVITY

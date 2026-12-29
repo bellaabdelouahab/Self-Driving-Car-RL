@@ -143,15 +143,14 @@ class GpuEnv:
             motion = motion + s.motion_noise * jax.random.normal(key, motion.shape, motion.dtype)
         heading = tr.heading[c.track, c.segment] + jnp.where(c.direction < 0, math.pi, 0.0)
         error = wrap(c.yaw - heading)
-        half_width = tr.width[c.track, c.segment] / 2
+        middle = c.lateral * c.direction / (tr.width[c.track, c.segment] / 2)
         obs = jnp.concatenate(
             [
                 c.scan / s.lidar.max_range,
                 motion,
                 (c.steer / p.max_steer)[:, None],
                 c.controls[:, 1:3],
-                (error / math.pi)[:, None],
-                (c.lateral * c.direction / half_width)[:, None],
+                *([(error / math.pi)[:, None], middle[:, None]] if s.told_road else []),
                 *([((c.wheel - c.vx) / p.max_speed)[:, None]] if s.feel_wheelspin else []),
             ],
             axis=1,

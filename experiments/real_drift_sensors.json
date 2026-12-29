@@ -62,22 +62,22 @@
       "schema": 1,
       "progress": 1.5,
       "speed": 0.0,
-      "time": 0.225,
-      "crash": 45.0,
-      "drift": 2.0,
+      "time": 0.15,
+      "crash": 30.0,
+      "drift": 1.0,
       "jerk": 0.3,
       "g_force": 0.0,
       "wall": 2.0
     },
     "drift_reward": {
       "schema": 1,
-      "slip_min_deg": 10.0,
-      "slip_max_deg": 25.0,
+      "slip_min_deg": 0.0,
+      "slip_max_deg": 60.0,
       "cap": 1.5,
-      "spin_deg": 60.0,
+      "spin_deg": 75.0,
       "corners_only": true,
       "tail_out": true,
-      "slip_over_deg": 40.0,
+      "slip_over_deg": 0.0,
       "swing_deg_s": 150.0
     },
     "randomise": {
@@ -132,7 +132,8 @@
       "turn_seconds": 2.0
     },
     "room": 0.4,
-    "feel_wheelspin": true
+    "feel_wheelspin": true,
+    "told_road": false
   },
   "sac": {
     "schema": 2,
@@ -147,8 +148,8 @@
     "reward_scale": 10.0,
     "initial_alpha": 0.1,
     "hidden": [
-      512,
-      512
+      256,
+      256
     ],
     "grad_clip": 10.0
   },

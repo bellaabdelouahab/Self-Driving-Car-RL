@@ -118,6 +118,9 @@ class EnvSettings(Settings):
     observation: Literal["sim", "hardware"] = "sim"
     # the driver also reads how fast the rear wheels spin, for cars with a `wheel_mass`
     feel_wheelspin: bool = False
+    # tell the driver how it points along the road and how far off the middle it is. False =
+    # it has only its sensors to work that out from
+    told_road: bool = True
     action_delay: int = 0  # agent steps between choosing an action and it taking effect
     observation_delay: int = 0  # agent steps the observation lags behind the world
     # earlier observations added to each one, evenly spread over `history_seconds`, so the

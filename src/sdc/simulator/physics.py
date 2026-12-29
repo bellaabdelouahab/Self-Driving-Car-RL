@@ -387,9 +387,10 @@ def _power_slide(
     width, sensitivity, brake_front = p[20], p[21], p[23]
     wheel_mass, front_grip = p[24], p[25]
 
-    # the motor pushes the wheels, not the car, and less the faster they turn
+    # the motor pushes the wheels, not the car, and less the faster they turn. Pulling the
+    # handbrake takes it off them, as a drifter does with the clutch
     push = max(1 - wheel / _free_speed(max_speed, max_accel, drag), 0.0)
-    motor = mass * max_accel * min(max(drive, 0.0), 1.0) * push
+    motor = mass * max_accel * min(max(drive, 0.0), 1.0) * push * (1 - handbrake)
     brake = mass * max_brake * min(max(-drive, 0.0), 1.0)
 
     # the load on each tyre, as in `_slide`; the tyres can't pass on more than their grip

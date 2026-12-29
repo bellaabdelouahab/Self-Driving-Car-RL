@@ -402,3 +402,22 @@ def test_spinning_and_locked_wheels_never_push_harder_than_their_grip():
             ax = (st.vx[0] - before[0]) / 0.005 - before[1] * before[2]
             ay = (st.vy[0] - before[1]) / 0.005 + before[0] * before[2]
             assert math.hypot(ax, ay) < limit + 2.0  # plus the drag
+
+
+def test_the_gas_sets_how_far_the_drift_car_slides():
+    p = Car.builtin("drift").params()
+    packed = drift_params(p, 1.5)[None]
+
+    def slide(throttle, handbrake=0.0):
+        """Rear slip in degrees, half a second after turning in at 4 m/s."""
+        st = CarState.zeros(1)
+        st.vx[:] = st.wheel[:] = 4.0
+        pedals = Controls(np.array([0.25]), np.array([throttle]), np.array([handbrake]))
+        for _ in range(100):
+            step_drift(st, pedals, packed, DT)
+        return float(np.degrees(rear_slip_angle(st, p)[0]))
+
+    angles = [slide(gas) for gas in (0.0, 0.5, 1.0)]
+    assert angles[0] < 10 < angles[1] < angles[2]
+    # the handbrake takes the motor off the wheels, so gas makes no difference while it is on
+    assert slide(1.0, 1.0) == pytest.approx(slide(0.0, 1.0), abs=0.5)

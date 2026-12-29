@@ -147,6 +147,7 @@ def test_a_drift_car_and_people_move_like_in_the_numpy_env() -> None:
         cars=1,
         drift=True,
         feel_wheelspin=True,
+        told_road=False,
         lidar=LidarSettings(
             noise=0.0, fov_deg=360, front_share=0.5, wide=True, mount=(0.0, 0.0), max_range=6.0
         ),

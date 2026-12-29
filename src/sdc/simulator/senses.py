@@ -26,7 +26,8 @@ ACCEL_SCALE = 10.0  # m/s², about 1 g
 
 
 def frame_size(s: EnvSettings) -> int:
-    return s.lidar.beams + (8 if s.observation == "sim" else 7) + s.feel_wheelspin
+    own = 6 + 2 * s.told_road if s.observation == "sim" else 7
+    return s.lidar.beams + own + s.feel_wheelspin
 
 
 def delayed(line: deque[np.ndarray], delays: np.ndarray) -> np.ndarray:
@@ -98,7 +99,7 @@ class Senses:
             (state.steer / p.max_steer)[:, None],
             last_controls[:, 1:3],
         ]
-        if not real:
+        if not real and s.told_road:
             parts.append(self._on_the_road(track, state, *place))
         if s.feel_wheelspin:
             parts.append(((state.wheel - state.vx) / p.max_speed)[:, None])
