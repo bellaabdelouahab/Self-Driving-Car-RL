@@ -14,6 +14,7 @@ import optax
 from sdc.drivers.sac import CONTROLS, LOG_STD_MAX, LOG_STD_MIN, SACSettings
 
 Params = list[dict[str, jax.Array]]  # one dict per layer: a Dense, then its LayerNorm
+MOST = 5.0  # the largest return a critic with atoms can predict
 LN_EPSILON = 1e-3  # Keras's LayerNormalization default, so exported actors drive the same
 
 
@@ -43,6 +44,29 @@ def mlp(params: Params, x: jax.Array) -> jax.Array:
             x = (x - mean) / jnp.sqrt(var + LN_EPSILON) * layer["gamma"] + layer["beta"]
             x = jax.nn.relu(x)
     return x
+
+
+def unit_weights(params: Params) -> Params:
+    """The same net with its hidden weights back at a fixed size. A LayerNorm hides their size, so
+    they would only grow, and every step would then change them less (arxiv.org/abs/2407.01800)."""
+    out = []
+    for layer in params[:-1]:
+        if "kernel" in layer:
+            size = jnp.linalg.norm(layer["kernel"], axis=0, keepdims=True)
+            out.append({**layer, "kernel": layer["kernel"] / (size + 1e-8)})
+        else:
+            size = jnp.sqrt((layer["gamma"] ** 2 + layer["beta"] ** 2).mean())
+            out.append({k: v / (size + 1e-8) for k, v in layer.items()})
+    return [*out, params[-1]]
+
+
+def share_out(values: jax.Array, chances: jax.Array, atoms: jax.Array) -> jax.Array:
+    """The chances (rows, K) of `values` (rows, K), moved to the evenly spaced `atoms` (K,): each
+    goes to the two around it, so the mean stays the same."""
+    gap = atoms[1] - atoms[0]
+    at = (jnp.clip(values, atoms[0], atoms[-1]) - atoms[0]) / gap
+    near = jnp.clip(1 - jnp.abs(at[:, :, None] - jnp.arange(len(atoms))), 0.0, 1.0)
+    return jnp.einsum("nk,nkj->nj", chances, near)
 
 
 def keras_weights(params: Params) -> list[np.ndarray]:
@@ -100,14 +124,19 @@ class SAC:
         beta2: float = 0.999,
         entropy_reward: bool = True,
         controls: int = CONTROLS,
+        unit_weights: bool = False,
+        atoms: int = 0,
     ) -> None:
         """With `final_learning_rate`, the rate falls on a cosine to it over `decay_updates`
-        (each optimiser counts its own steps, so resuming carries on along the curve)."""
+        (each optimiser counts its own steps, so resuming carries on along the curve). With
+        `atoms`, the critics give the chance of each of that many returns from -5 to 5."""
         self.s = settings
         self.inputs, self.controls = inputs, controls
         self.join = jnp.add if average_critics else jnp.minimum
         self.share = 0.5 if average_critics else 1.0
-        self.entropy_reward = entropy_reward
+        self.entropy_reward, self.unit_weights = entropy_reward, unit_weights
+        self.average_critics = average_critics
+        self.atoms = jnp.linspace(-MOST, MOST, atoms) if atoms else None
         clip = optax.clip_by_global_norm(settings.grad_clip)
         lr: float | optax.Schedule = settings.learning_rate
         if final_learning_rate is not None and decay_updates > 0:
@@ -123,7 +152,11 @@ class SAC:
     def init(self, key: jax.Array) -> State:
         s, k = self.s, jax.random.split(key, 3)
         actor = init_mlp(k[0], self.inputs, 2 * self.controls, s.hidden)
-        critics = tuple(init_mlp(k[i], self.inputs + self.controls, 1, s.hidden) for i in (1, 2))
+        outputs = 1 if self.atoms is None else len(self.atoms)
+        sizes = self.inputs + self.controls, outputs, s.hidden
+        critics = tuple(init_mlp(k[i], *sizes) for i in (1, 2))
+        if self.unit_weights:
+            actor, critics = unit_weights(actor), tuple(unit_weights(c) for c in critics)
         log_alpha = jnp.log(jnp.asarray(s.initial_alpha))
         return State(
             actor, critics, jax.tree.map(jnp.copy, critics), log_alpha,  # type: ignore[arg-type]
@@ -146,7 +179,19 @@ class SAC:
 
     def _q(self, critics: tuple[Params, Params], x: jax.Array, a: jax.Array) -> jax.Array:
         xa = jnp.concatenate([x, a], axis=-1)
-        return self.share * self.join(mlp(critics[0], xa)[:, 0], mlp(critics[1], xa)[:, 0])
+        return self.share * self.join(self._value(critics[0], xa), self._value(critics[1], xa))
+
+    def _value(self, critic: Params, xa: jax.Array) -> jax.Array:
+        out = mlp(critic, xa)
+        return out[:, 0] if self.atoms is None else jax.nn.softmax(out) @ self.atoms
+
+    def _chances_next(self, targets: tuple[Params, Params], xa: jax.Array) -> jax.Array:
+        """What the target critics expect together: their mix, or the more careful of the two."""
+        assert self.atoms is not None
+        one, two = (jax.nn.softmax(mlp(t, xa)) for t in targets)
+        if self.average_critics:
+            return (one + two) / 2
+        return jnp.where((one @ self.atoms <= two @ self.atoms)[:, None], one, two)
 
     def update(self, st: State, b: Batch, key: jax.Array) -> tuple[State, jax.Array]:
         """One gradient step, in drivers/sac.py's order: critics, actor, alpha, targets.
@@ -154,19 +199,30 @@ class SAC:
         s, k1, k2 = self.s, *jax.random.split(key)
         alpha = jnp.exp(st.log_alpha)
         a_next, logp_next = self.policy(st.actor, b.x_next, k1)
-        q_next = self._q(st.targets, b.x_next, a_next)
-        if self.entropy_reward:
-            q_next = q_next - alpha * logp_next
-        y = jax.lax.stop_gradient(b.reward + s.gamma * (1.0 - b.done) * q_next)
+        bonus = -alpha * logp_next if self.entropy_reward else jnp.zeros_like(logp_next)
+        kept = s.gamma * (1.0 - b.done)
+        if self.atoms is None:
+            q_next = self._q(st.targets, b.x_next, a_next)
+            y = jax.lax.stop_gradient(b.reward + kept * (q_next + bonus))
+        else:
+            chances = self._chances_next(st.targets, jnp.concatenate([b.x_next, a_next], axis=-1))
+            returns = b.reward[:, None] + kept[:, None] * (self.atoms + bonus[:, None])
+            y = jax.lax.stop_gradient(share_out(returns, chances, self.atoms))
         xa = jnp.concatenate([b.x, b.action], axis=-1)
 
         def critic_loss(critics: tuple[Params, Params]) -> tuple[jax.Array, jax.Array]:
+            if self.atoms is not None:
+                guesses = [mlp(c, xa) for c in critics]
+                wrong = sum(-(y * jax.nn.log_softmax(g)).sum(-1).mean() for g in guesses)
+                return jnp.asarray(wrong), jax.nn.softmax(guesses[0]) @ self.atoms
             q1, q2 = mlp(critics[0], xa)[:, 0], mlp(critics[1], xa)[:, 0]
             return 0.5 * jnp.mean((q1 - y) ** 2 + (q2 - y) ** 2), q1
 
         (loss, q1), grads = jax.value_and_grad(critic_loss, has_aux=True)(st.critics)
         step, critic_opt = self.opt.update(grads, st.critic_opt, st.critics)
         critics = optax.apply_updates(st.critics, step)
+        if self.unit_weights:
+            critics = tuple(unit_weights(c) for c in critics)
 
         def actor_loss(actor: Params) -> tuple[jax.Array, jax.Array]:
             a_new, logp = self.policy(actor, b.x, k2)
@@ -175,6 +231,8 @@ class SAC:
         (_, logp), grads = jax.value_and_grad(actor_loss, has_aux=True)(st.actor)
         step, actor_opt = self.opt.update(grads, st.actor_opt, st.actor)
         actor = optax.apply_updates(st.actor, step)
+        if self.unit_weights:
+            actor = unit_weights(actor)
 
         target = jax.lax.stop_gradient(logp + self.target_entropy)
         grad = jax.grad(lambda la: -jnp.mean(la * target))(st.log_alpha)

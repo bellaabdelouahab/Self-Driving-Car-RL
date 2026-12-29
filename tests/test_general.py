@@ -4,15 +4,18 @@ import pytest
 jax = pytest.importorskip("jax")
 jnp = pytest.importorskip("jax.numpy")
 
+from sdc.drivers.sac import SACSettings  # noqa: E402
 from sdc.general import tasks  # noqa: E402
 from sdc.general.learner import Learner, LearnerSettings, Seen  # noqa: E402
 from sdc.gpu.env import GpuEnv  # noqa: E402
+from sdc.gpu.sac import SAC, Batch, share_out  # noqa: E402
 from sdc.simulator.car import Car  # noqa: E402
 from sdc.simulator.random_tracks import TrackPool  # noqa: E402
 from sdc.simulator.settings import EnvSettings  # noqa: E402
 
 SMALL = LearnerSettings(spread_starts=False, batch=32, warm_up=100, hidden=(16,), looks=2)
 REMEMBERS = SMALL.replace(looks=1, memory=8, stretch=8, lead_in=4)
+ALL_ON = REMEMBERS.replace(unit_weights=True, atoms=21, first_alpha=0.01)
 
 
 def car() -> tasks.Cars:
@@ -22,7 +25,7 @@ def car() -> tasks.Cars:
 @pytest.mark.parametrize(
     "make", [lambda: tasks.Pendulum(8), lambda: tasks.BlindPendulum(8), lambda: tasks.Drone(8)]
 )
-@pytest.mark.parametrize("settings", [SMALL, REMEMBERS])
+@pytest.mark.parametrize("settings", [SMALL, REMEMBERS, ALL_ON])
 def test_the_same_learner_runs_on_every_task(make, settings) -> None:
     results = Learner(make(), settings).run(400, tests=2)
     assert len(results) == 2 and all(np.isfinite(r["reward"]) for r in results)
@@ -103,3 +106,35 @@ def test_what_it_sees_next_is_what_it_then_sees(make) -> None:
         compared += on.sum()
         assert np.array_equal(np.asarray(out.last_obs)[on], np.asarray(out.obs)[on])
     assert compared > 20
+
+
+def test_moving_chances_to_the_atoms_keeps_their_mean() -> None:
+    atoms = jnp.linspace(-5, 5, 101)
+    chances = jax.nn.softmax(jax.random.normal(jax.random.key(0), (6, 101)))
+    values = 0.3 + 0.7 * atoms + jnp.zeros((6, 1))
+    moved = share_out(values, chances, atoms)
+    assert np.asarray(moved.sum(1)) == pytest.approx(np.ones(6), abs=1e-5)
+    assert np.asarray(moved @ atoms) == pytest.approx(
+        np.asarray((values * chances).sum(1)), abs=1e-4
+    )
+    assert np.asarray(share_out(values + 90, chances, atoms))[:, -1] == pytest.approx(1, abs=1e-3)
+
+
+@pytest.mark.parametrize("change", [{}, {"unit_weights": True}, {"atoms": 101}])
+def test_the_critics_find_a_known_value(change) -> None:
+    """Reward 1 for the action 0.5 and less further away, one step long."""
+    settings = SACSettings(batch_size=256, hidden=(32, 32), learning_rate=3e-3, initial_alpha=0.01)
+    sac = SAC(2, settings, average_critics=True, controls=1, **change)
+    st, update = sac.init(jax.random.key(0)), jax.jit(sac.update)
+    for i in range(500):
+        k1, k2, k3 = jax.random.split(jax.random.key(i), 3)
+        x = jax.random.normal(k1, (256, 2))
+        a = jax.random.uniform(k2, (256, 1), minval=-1, maxval=1)
+        st, _ = update(st, Batch(x, a, 1 - (a[:, 0] - 0.5) ** 2, x, jnp.ones(256)), k3)
+    x = jax.random.normal(jax.random.key(9), (64, 2))
+    guess = np.asarray(sac._q(st.critics, x, jnp.full((64, 1), -0.5)))
+    assert guess == pytest.approx(np.zeros(64), abs=0.12)
+    assert np.asarray(sac.deterministic(st.actor, x)).mean() == pytest.approx(0.5, abs=0.12)
+    if change.get("unit_weights"):
+        size = np.linalg.norm(np.asarray(st.critics[0][0]["kernel"]), axis=0)
+        assert size == pytest.approx(np.ones(32), abs=1e-4)

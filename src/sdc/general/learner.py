@@ -13,7 +13,7 @@ import numpy as np
 from sdc.drivers.sac import SACSettings
 from sdc.general.memory import Memory
 from sdc.general.tasks import Task
-from sdc.gpu.sac import SAC, Batch
+from sdc.gpu.sac import MOST, SAC, Batch
 from sdc.settings import Settings, SettingsError
 
 Carry = dict[str, Any]
@@ -38,6 +38,9 @@ class LearnerSettings(Settings):
     entropy_reward: bool = True
     # begin with every copy at another point of its time, so they don't all run out of it at once
     spread_starts: bool = True
+    unit_weights: bool = False  # keep the hidden weights at a fixed size
+    atoms: int = 0  # critics give the chances of this many returns instead of their mean, 0 = no
+    first_alpha: float = 0.1  # how much acting at random is worth to begin with
     average: float = 0.999  # the tested player is a running average of the learning one
 
     def validate(self) -> None:
@@ -81,11 +84,16 @@ class Learner:
         )
         self.memory = Memory(self.inputs, task.actions, s.memory) if s.memory else None
         sac = SACSettings(
-            gamma=s.gamma, learning_rate=s.learning_rate, batch_size=s.batch, hidden=s.hidden
+            gamma=s.gamma,
+            learning_rate=s.learning_rate,
+            batch_size=s.batch,
+            hidden=s.hidden,
+            initial_alpha=s.first_alpha,
         )
         self.sac = SAC(
             self.inputs + s.memory, sac, average_critics=True, beta2=0.95,
             entropy_reward=s.entropy_reward, controls=task.actions,
+            unit_weights=s.unit_weights, atoms=s.atoms,
         )  # fmt: skip
         # steps of every copy between two updates, or updates after each step
         per_step = n * s.updates_per_batch / s.batch
@@ -115,6 +123,7 @@ class Learner:
             "seen": Seen.start(now.shape[1]),
             "gain": jnp.zeros(n),  # reward added up with older ones fading, to know their size
             "gains": Seen.start(1),
+            "most": jnp.zeros(()),  # the largest one, either way
             "replay": {
                 "x": jnp.zeros((*rows, self.s.looks, now.shape[1])),
                 "x_next": jnp.zeros((*rows, now.shape[1])),
@@ -169,6 +178,7 @@ class Learner:
             "seen": Seen.add(c["seen"], now),
             "gain": jnp.where(over, 0.0, gain),
             "gains": Seen.add(c["gains"], gain[:, None]),
+            "most": jnp.maximum(c["most"], jnp.abs(gain).max()),
             "replay": {k: v.at[i].set(row[k].astype(v.dtype)) for k, v in c["replay"].items()},
             "at": c["at"] + 1,
             "key": key,
@@ -176,13 +186,18 @@ class Learner:
 
     # --- learning ---
 
+    def _size(self, c: Carry) -> jax.Array:
+        """What to divide rewards by."""
+        size = jnp.sqrt(c["gains"][1][0] + 1e-6)
+        return jnp.maximum(size, c["most"] / MOST) if self.s.atoms else size
+
     def _batch(self, c: Carry, key: jax.Array) -> Batch:
         k1, k2 = jax.random.split(key)
         i = jax.random.randint(k1, (self.s.batch,), 0, jnp.minimum(c["at"], self.kept))
         j = jax.random.randint(k2, (self.s.batch,), 0, self.task.copies)
         r = {k: v[i, j] for k, v in c["replay"].items()}
         x_next = jnp.concatenate([r["x_next"][:, None], r["x"][:, :-1]], axis=1)
-        size = jnp.sqrt(c["gains"][1][0] + 1e-6)
+        size = self._size(c)
         return Batch(
             self._view(c["seen"], r["x"]), r["action"], r["reward"] / size,
             self._view(c["seen"], x_next), r["failed"],
@@ -206,7 +221,7 @@ class Learner:
         def flat(a: jax.Array) -> jax.Array:
             return a[:, s.lead_in :].reshape(n * s.stretch, *a.shape[2:])
 
-        size = jnp.sqrt(c["gains"][1][0] + 1e-6)
+        size = self._size(c)
         return Batch(
             jnp.concatenate([flat(x), flat(h)], axis=1), flat(r["action"][t, j]),
             flat(r["reward"][t, j]) / size, jnp.concatenate([flat(x_next), flat(h_next)], axis=1),

@@ -40,6 +40,7 @@ def main() -> None:
     p.add_argument("--kinds", nargs="+", default=list(KINDS), choices=list(KINDS))
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     p.add_argument("--steps", type=int, help="of practice, instead of the task's own")
+    p.add_argument("--change", type=json.loads, default={}, help="learner settings, as JSON")
     p.add_argument("--tests", type=int, default=10)
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
@@ -53,9 +54,12 @@ def main() -> None:
                 (task, exam), steps = cars(name, seed), CAR_STEPS
             for kind in args.kinds:
                 began = time.time()
-                learner = Learner(task, LearnerSettings().replace(**KINDS[kind]), exam)
+                learner = Learner(
+                    task, LearnerSettings().replace(**KINDS[kind], **args.change), exam
+                )
                 tests = learner.run(args.steps or steps, seed, args.tests)
                 row = {"task": Path(name).stem, "kind": kind, "seed": seed, "tests": tests}
+                row["change"] = args.change
                 with open(args.out, "a") as f:
                     f.write(json.dumps({**row, "seconds": round(time.time() - began)}) + "\n")
                 print(json.dumps({**row, "tests": tests[-1]}), flush=True)
