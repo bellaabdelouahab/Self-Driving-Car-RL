@@ -39,8 +39,8 @@ class LearnerSettings(Settings):
     # begin with every copy at another point of its time, so they don't all run out of it at once
     spread_starts: bool = True
     unit_weights: bool = False  # keep the hidden weights at a fixed size
-    atoms: int = 0  # critics give the chances of this many returns instead of their mean, 0 = no
-    first_alpha: float = 0.1  # how much acting at random is worth to begin with
+    atoms: int = 101  # critics give the chances of this many returns instead of their mean, 0 = no
+    first_alpha: float = 0.01  # how much acting at random is worth to begin with
     average: float = 0.999  # the tested player is a running average of the learning one
 
     def validate(self) -> None:
