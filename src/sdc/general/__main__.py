@@ -12,13 +12,16 @@ from pathlib import Path
 from sdc.general import tasks
 from sdc.general.learner import Learner, LearnerSettings
 
-COPIES = 256
-STEPS = {"Pendulum": 500_000, "BlindPendulum": 500_000, "Drone": 1_000_000}
-CAR_STEPS = 6_000_000
+COPIES = 1024
+EXAM_COPIES = 256
+STEPS = {"Pendulum": 4_000_000, "BlindPendulum": 4_000_000, "Drone": 8_000_000}
+CAR_STEPS = 20_000_000
 KINDS = {"now": {}, "looks": {"looks": 4}, "memory": {"memory": 256}}
 
 
-def cars(path: str, seed: int, copies: int = COPIES) -> tuple[tasks.Task, tasks.Task]:
+def cars(
+    path: str, seed: int, copies: int = COPIES, roads: int | None = None
+) -> tuple[tasks.Task, tasks.Task]:
     """The car with the settings in the file at `path`, and an exam on roads it hasn't seen."""
     from sdc.gpu.env import GpuEnv
     from sdc.simulator.car import Car
@@ -27,10 +30,10 @@ def cars(path: str, seed: int, copies: int = COPIES) -> tuple[tasks.Task, tasks.
 
     s = TrainSettings.load(Path(path))
     car = Car.builtin(s.car)
-    practice = TrackPool(s.train_tracks, seed=seed, settings=s.tracks).tracks
+    practice = TrackPool(roads or s.train_tracks, seed=seed, settings=s.tracks).tracks
     new = TrackPool(32, seed=50_000, settings=s.tracks).tracks
     return tasks.Cars(GpuEnv(car, practice, s.env, copies)), tasks.Cars(
-        GpuEnv(car, new, s.env, COPIES)
+        GpuEnv(car, new, s.env, EXAM_COPIES)
     )
 
 
@@ -41,6 +44,7 @@ def main() -> None:
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     p.add_argument("--steps", type=int, help="of practice, instead of the task's own")
     p.add_argument("--copies", type=int, default=COPIES, help="that practise at once")
+    p.add_argument("--roads", type=int, help="the car practises on, instead of the file's")
     p.add_argument("--change", type=json.loads, default={}, help="learner settings, as JSON")
     p.add_argument("--tests", type=int, default=10)
     p.add_argument("--out", type=Path, required=True)
@@ -52,7 +56,7 @@ def main() -> None:
             if name in STEPS:
                 task, steps = getattr(tasks, name)(args.copies), STEPS[name]
             else:
-                (task, exam), steps = cars(name, seed, args.copies), CAR_STEPS
+                (task, exam), steps = cars(name, seed, args.copies, args.roads), CAR_STEPS
             for kind in args.kinds:
                 began = time.time()
                 learner = Learner(
@@ -60,7 +64,7 @@ def main() -> None:
                 )
                 tests = learner.run(args.steps or steps, seed, args.tests)
                 row = {"task": Path(name).stem, "kind": kind, "seed": seed, "tests": tests}
-                row |= {"change": args.change, "copies": args.copies}
+                row |= {"change": args.change, "copies": args.copies, "roads": args.roads}
                 with open(args.out, "a") as f:
                     f.write(json.dumps({**row, "seconds": round(time.time() - began)}) + "\n")
                 print(json.dumps({**row, "tests": tests[-1]}), flush=True)

@@ -36,6 +36,11 @@ def test_it_drives_the_car_too() -> None:
     assert np.isfinite(results[0]["reward"])
 
 
+def test_with_an_exam_it_is_also_tested_on_what_it_practised() -> None:
+    results = Learner(tasks.Pendulum(8), SMALL, exam=tasks.Pendulum(4)).run(400, tests=1)
+    assert {"failed", "reward", "practised_failed", "practised_reward"} <= results[0].keys()
+
+
 def test_running_mean_and_spread_match_numpy() -> None:
     x = np.random.default_rng(0).normal(3, 5, (300, 2)).astype(np.float32)
     seen = Seen.start(2)
