@@ -30,6 +30,9 @@ class GpuSettings(Settings):
     # judge an action by the mean of the two critics instead of the lower one, and forget old
     # gradients sooner: both help with few, large updates (arxiv.org/abs/2512.01996)
     average_critics: bool = False
+    # share of the practice drives that begin mid-corner, already sliding: a driver that always
+    # starts from standing still may never find out what holding a slide is worth
+    sliding_start: float = 0.0
     adam_beta2: float = 0.999
 
     def validate(self) -> None:
@@ -39,6 +42,8 @@ class GpuSettings(Settings):
             raise SettingsError("jax: final_learning_rate must be positive")
         if not 0 < self.adam_beta2 < 1:
             raise SettingsError("jax: adam_beta2 must be between 0 and 1")
+        if not 0 <= self.sliding_start <= 1:
+            raise SettingsError("jax: sliding_start must be between 0 and 1")
 
 
 @dataclass(frozen=True)

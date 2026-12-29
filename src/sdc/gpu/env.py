@@ -61,9 +61,16 @@ class GpuEnv:
     """Static settings and device arrays; `reset` and `step` are pure and jit-compile."""
 
     def __init__(
-        self, car: Car, tracks: list[Track], settings: EnvSettings, cars: int, seed: int = 0
+        self,
+        car: Car,
+        tracks: list[Track],
+        settings: EnvSettings,
+        cars: int,
+        seed: int = 0,
+        sliding_start: float = 0.0,
     ) -> None:
         s = self.settings = settings
+        self.sliding_start = sliding_start  # share of the drives that begin in a slide
         if s.observation != "sim" or s.action_delay or s.observation_delay:
             raise SettingsError("the JAX env has the 'sim' observation and no delays")
         if (
@@ -231,7 +238,12 @@ class GpuEnv:
             if s.both_directions
             else jnp.ones(n)
         )
+        moving: dict[str, jax.Array] = {}
+        nose: jax.Array | float = 0.0
+        if self.sliding_start > 0:
+            start, nose, moving = self._sliding(jax.random.fold_in(key, 4), track, start, direction)
         x, y, yaw, i = pose_at(tr, track, start, direction)
+        yaw = wrap(yaw + nose)
         seg, arc, lat = project(tr, track, x, y, i)
         zero = jnp.zeros(n)
         fresh = Cars(
@@ -249,11 +261,50 @@ class GpuEnv:
             people=c.people,
             past=c.past,
         )  # fmt: skip
-        fresh = self.layout(fresh, jax.random.fold_in(key, 3))
+        fresh = self.layout(fresh, jax.random.fold_in(key, 3))._replace(**moving)
         pick = lambda new, old: jnp.where(  # noqa: E731
             mask.reshape(mask.shape + (1,) * (old.ndim - 1)), new, old
         )
         return jax.tree.map(pick, fresh, c)
+
+    def _sliding(self, key: jax.Array, track: jax.Array, start: jax.Array, way: jax.Array) -> Any:
+        """Where a drive that begins in a slide starts, and how the car is moving there: in a
+        corner, along the road, with its nose turned in. `start` is where it would have been."""
+        tr, p, n = self.tracks, self.params, self.n
+        k1, k2, k3 = jax.random.split(key, 3)
+
+        def turning(s: jax.Array) -> jax.Array:
+            """How sharply the road turns there, 1/m, positive to the left."""
+            before, after = (pose_at(tr, track, s + d * way, way)[2] for d in (-0.4, 0.4))
+            return wrap(after - before) / 0.8
+
+        # the sharpest of a few random spots
+        spots = jax.random.uniform(k1, (8, n)) * tr.length[track]
+        bends = jax.vmap(turning)(spots)
+        best = jnp.argmax(jnp.abs(bends), axis=0)
+        spot, bend = spots[best, jnp.arange(n)], bends[best, jnp.arange(n)]
+
+        angle, pace = (jax.random.uniform(k, (n,)) for k in (k2, k3))
+        side = jnp.where(bend < 0, -1.0, 1.0)
+        nose = side * jnp.radians(10 + 30 * angle)
+        limit = jnp.sqrt(p.mu * GRAVITY / jnp.maximum(jnp.abs(bend), 0.15))
+        speed = jnp.minimum((0.6 + 0.3 * pace) * limit, 5.0)
+        vx, vy, spin = speed * jnp.cos(nose), -speed * jnp.sin(nose), speed * bend
+        # steering into the slide, the front tyres just biting, the rear wheels spinning
+        front = jnp.arctan2(vy + p.lf * spin, vx)
+        moving = {
+            "vx": vx,
+            "vy": vy,
+            "yaw_rate": spin,
+            "steer": jnp.clip(front + 0.08 * side, -p.max_steer, p.max_steer),
+            "drive": jnp.full(n, 0.5),
+            "slip_f": 0.08 * side,
+            "slip_r": -jnp.arctan2(vy - p.lr * spin, vx),
+            "wheel": 1.3 * vx,
+        }
+        slides = jax.random.bernoulli(jax.random.fold_in(key, 4), self.sliding_start, (n,))
+        moving = {k: jnp.where(slides, v, 0.0) for k, v in moving.items()}
+        return jnp.where(slides, spot, start), jnp.where(slides, nose, 0.0), moving
 
     # --- public ---
 

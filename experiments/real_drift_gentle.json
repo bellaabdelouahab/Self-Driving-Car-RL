@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "transitions": 60000000,
+  "transitions": 40000000,
   "seed": 0,
   "car": "drift",
   "train_tracks": 128,
@@ -22,7 +22,8 @@
     "steps_per_call": 16,
     "final_learning_rate": 3e-05,
     "average_critics": true,
-    "adam_beta2": 0.95
+    "adam_beta2": 0.95,
+    "sliding_start": 0.3
   },
   "env": {
     "schema": 1,
@@ -64,7 +65,7 @@
       "speed": 0.0,
       "time": 0.15,
       "crash": 30.0,
-      "drift": 1.0,
+      "drift": 1.2,
       "jerk": 0.3,
       "g_force": 0.0,
       "wall": 2.0

@@ -9,7 +9,7 @@ jax = pytest.importorskip("jax")
 jnp = pytest.importorskip("jax.numpy")
 
 from sdc.gpu.env import GpuEnv  # noqa: E402
-from sdc.gpu.physics import Cars  # noqa: E402
+from sdc.gpu.physics import Cars, rear_slip_angle  # noqa: E402
 from sdc.gpu.sac import SAC, keras_weights  # noqa: E402
 from sdc.simulator.car import Car  # noqa: E402
 from sdc.simulator.car_condition import (  # noqa: E402
@@ -497,3 +497,25 @@ def test_history_holds_what_the_car_saw_earlier() -> None:
         frames.append(out.obs[:, :f])
     for k in range(1, 5):
         assert (out.obs[:, k * f : (k + 1) * f] == frames[-1 - k * stride]).all()
+
+
+def test_some_drives_can_start_in_a_slide_that_holds() -> None:
+    s = EnvSettings(cars=1, drift=True, feel_wheelspin=True, lidar=LidarSettings(noise=0.0))
+    tracks = TrackPool(2, seed=3).tracks
+    env = GpuEnv(Car.builtin("drift"), tracks, s, 256, sliding_start=0.5)
+    cars, _ = env.reset(jax.random.key(0))
+    slip = np.degrees(np.asarray(rear_slip_angle(cars, env.params.lr)))
+    moving = np.asarray(cars.vx) > 0
+    assert 0.35 < moving.mean() < 0.65
+    assert (np.abs(slip[moving]) > 8).all() and (slip[~moving] == 0).all()
+    # with some gas and the wheels held where they are, most still slide the same way soon after
+    hold = jnp.stack([cars.steer / env.params.max_steer, *jnp.full((2, 256), 0.35)], axis=1)
+    hold = hold.at[:, 2].set(0.0)
+    step, ended = jax.jit(env.step), np.zeros(256, bool)
+    for k in range(6):
+        cars, out = step(cars, hold, jax.random.key(k))
+        ended |= np.asarray(out.end) > 0
+    later = np.degrees(np.asarray(rear_slip_angle(cars, env.params.lr)))
+    ok = moving & ~ended
+    assert ok.sum() > 0.8 * moving.sum()
+    assert np.mean(later[ok] * np.sign(slip[ok]) > 5) > 0.7

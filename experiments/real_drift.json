@@ -22,7 +22,8 @@
     "steps_per_call": 16,
     "final_learning_rate": 3e-05,
     "average_critics": true,
-    "adam_beta2": 0.95
+    "adam_beta2": 0.95,
+    "sliding_start": 0.3
   },
   "env": {
     "schema": 1,
@@ -132,7 +133,8 @@
       "turn_seconds": 2.0
     },
     "room": 0.4,
-    "feel_wheelspin": true
+    "feel_wheelspin": true,
+    "told_road": false
   },
   "sac": {
     "schema": 2,

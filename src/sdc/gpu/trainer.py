@@ -64,7 +64,8 @@ class GpuTrainer:
             raise SettingsError("the GPU trainer has no safety brake or demos yet")
         self.car = Car.builtin(s.car)
         self.eval_tracks = exam_tracks(s)
-        self.env = GpuEnv(self.car, training_tracks(s).tracks, s.env, s.jax.cars, s.seed)
+        roads = training_tracks(s).tracks
+        self.env = GpuEnv(self.car, roads, s.env, s.jax.cars, s.seed, s.jax.sliding_start)
         self.loop = Loop(self.env, s, s.jax)
         self.steps_per_call = s.jax.cars * s.jax.steps_per_call
         self.player = self._make_player()
