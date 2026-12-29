@@ -22,7 +22,8 @@
     "steps_per_call": 16,
     "final_learning_rate": 3e-05,
     "average_critics": true,
-    "adam_beta2": 0.95
+    "adam_beta2": 0.95,
+    "average_driver": 0.9999
   },
   "env": {
     "schema": 1,
@@ -43,7 +44,7 @@
     "collision_spacing": 0.02,
     "lidar": {
       "schema": 1,
-      "beams": 48,
+      "beams": 32,
       "fov_deg": 360,
       "max_range": 10.0,
       "noise": 0.01,
@@ -165,7 +166,8 @@
         0.5
       ]
     },
-    "room": 0.6
+    "room": 0.6,
+    "told_road": false
   },
   "sac": {
     "schema": 2,
