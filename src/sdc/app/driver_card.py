@@ -42,6 +42,8 @@ class About:
 BUILTIN = {
     "racer": About("The fastest, on smooth tracks and good tyres", (5, 3, 1)),
     "quick": About("Fast and safe on any track. The best all round", (4, 5, 5)),
+    "new-drifter": About("Test version: long slides it worked out by itself"),
+    "careful": About("Test version: drives around people"),
     "drifter": About("Slides through the corners. For the show", (3, 5, 2)),
     "all-rounder": About("Copes when the car is damaged or changed", (4, 2, 2)),
     "adaptive": About("Feels its grip and slows down when it drops", (4, 1, 3)),

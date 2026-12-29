@@ -180,6 +180,8 @@ def test_an_old_built_in_driver_is_replaced_but_your_own_run_is_not(tmp_path, mo
         ("adaptive", 6.5),
         ("quick", 6.5),
         ("drifter", 6),
+        ("new-drifter", 5),
+        ("careful", 2),
     ],
 )
 def test_the_builtin_drivers_install_once_and_drive(tmp_path, name, laps):
@@ -188,7 +190,16 @@ def test_the_builtin_drivers_install_once_and_drive(tmp_path, name, laps):
     from sdc.simulator.env import BatchedEnv
     from sdc.simulator.random_tracks import TrackPool
 
-    names = ["adaptive", "all-rounder", "drifter", "quick", "racer", "steady"]
+    names = [
+        "adaptive",
+        "all-rounder",
+        "careful",
+        "drifter",
+        "new-drifter",
+        "quick",
+        "racer",
+        "steady",
+    ]
     assert install_builtin(tmp_path) == names
     assert install_builtin(tmp_path) == []
     info = read_run(tmp_path / name)
