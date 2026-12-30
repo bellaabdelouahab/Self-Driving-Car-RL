@@ -26,9 +26,12 @@ class Memory:
         ahead: int = 1,
         last_rate: float = 1.0,
         lessons: int = 0,
+        own_ahead: bool = False,
     ) -> None:
         """`ahead` is how many steps into the future it guesses. Over that many `lessons`, its
-        learning rate falls to the share `last_rate`."""
+        learning rate falls to the share `last_rate`. With `own_ahead` it finds out by itself how
+        far to look, up to `ahead`."""
+        self.own_ahead = own_ahead
         self.inputs, self.actions, self.units, self.ahead = inputs, actions, units, ahead
         rate: float | optax.Schedule = RATE
         if lessons:
@@ -92,6 +95,17 @@ class Memory:
         begin = jax.nn.relu(jnp.concatenate([h, x], axis=-1) @ p["now_w"] + p["now_b"])
         return jax.lax.scan(one, begin, actions)[1]
 
+    def trust(self, off: jax.Array, happened: jax.Array, counts: jax.Array) -> jax.Array:
+        """How much each guess counts: (steps ahead, 1, 1, numbers). The next step always does. One
+        further counts as much as the steps before it beat guessing the average every time."""
+
+        def mean(a: jax.Array) -> jax.Array:
+            return (counts * a).sum((1, 2), keepdims=True) / (counts.sum((1, 2), keepdims=True) + 1)
+
+        spread = mean((happened - mean(happened)) ** 2)
+        skill = jnp.clip(1 - mean(off) / (spread + 1e-8), 0.0, 1.0)
+        return jnp.cumprod(skill.at[1:].set(skill[:-1]).at[0].set(1.0), axis=0)
+
     def learn(self, now: Any, held: Any, r: dict[str, jax.Array], lead_in: int) -> tuple[Any, ...]:
         """One update from stretches (stretches, steps, numbers) of `x`, `x_next`, `action`,
         `reward`, `failed` and `first`, that begin with `held` in the memory. Also returns the
@@ -101,8 +115,10 @@ class Memory:
         x, x_next, first = r["x"], r["x_next"], r["first"]
         seen, length = self.inputs - self.actions, x.shape[1]
         # for every step to guess from, the ones that follow: (steps ahead, stretches, steps, ...)
-        begin = jnp.arange(lead_in, length - self.ahead + 1)
+        begin = jnp.arange(lead_in, length)
         then = begin + jnp.arange(self.ahead)[:, None]
+        known = (then < length)[:, None, :, None]
+        then = jnp.minimum(then, length - 1)
 
         def ahead(a: jax.Array) -> jax.Array:
             return a[:, then].swapaxes(0, 1)
@@ -113,7 +129,7 @@ class Memory:
             axis=-1,
         )
         # what comes after the end of a try has nothing to do with it
-        same_try = jnp.cumprod(1.0 - ahead(first).at[0].set(False), axis=0)[..., None]
+        same_try = jnp.cumprod(1.0 - ahead(first).at[0].set(False), axis=0)[..., None] * known
 
         def remember(p: Any) -> tuple[jax.Array, jax.Array]:
             def one(m: Any, step: Any) -> tuple[Any, Any]:
@@ -129,8 +145,13 @@ class Memory:
             h, c = remember(p)
             guess = self.imagine(p, h[:, begin], x[:, begin], ahead(r["action"]))
             noise = jnp.clip(p["noise"], -12, 4)[:, None, None]
-            error = jnp.exp(-noise) * (guess - happened) ** 2 + noise
-            return (same_try * error).mean() / same_try.mean(), (h, c)
+            off = (guess - happened) ** 2
+            count = same_try
+            if self.own_ahead:
+                count = same_try * jax.lax.stop_gradient(self.trust(off, happened, same_try))
+            count = jnp.broadcast_to(count, off.shape)
+            error = jnp.exp(-noise) * off + noise
+            return (count * error).sum() / count.sum(), (h, c)
 
         (_, (h, c)), grads = jax.value_and_grad(wrong, has_aux=True)(p)
         change, opt = self.opt.update(grads, opt, p)

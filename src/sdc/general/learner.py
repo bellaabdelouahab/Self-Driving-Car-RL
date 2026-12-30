@@ -27,6 +27,7 @@ class LearnerSettings(Settings):
     looks: int = 1  # how many moments it sees at once, the newest first
     memory: int = 0  # size of its model of the world (memory.py), 0 = none
     ahead: int = 5  # how many steps into the future that model guesses
+    own_ahead: bool = False  # it finds out by itself how far to look, up to `ahead`
     stretch: int = 16  # with a memory, it learns from stretches of this many steps ...
     lead_in: int = 16  # ... after watching this many before them
     batch: int = 2048
@@ -44,6 +45,8 @@ class LearnerSettings(Settings):
     unit_weights: bool = False  # keep the hidden weights at a fixed size
     atoms: int = 101  # critics give the chances of this many returns instead of their mean, 0 = no
     first_alpha: float = 0.01  # how much acting at random is worth to begin with
+    careful: bool = False  # believe the lower of the two critics instead of their average
+    tau: float = 0.005  # how fast the critics' targets follow them
     average: float = 0.999  # the tested player is a running average of the learning one
 
     def validate(self) -> None:
@@ -96,7 +99,7 @@ class Learner:
         )
         lessons = int(steps * s.updates_per_batch / s.batch) if s.last_rate < 1 else 0
         self.memory = (
-            Memory(self.inputs, task.actions, s.memory, s.ahead, s.last_rate, lessons)
+            Memory(self.inputs, task.actions, s.memory, s.ahead, s.last_rate, lessons, s.own_ahead)
             if s.memory
             else None
         )
@@ -106,10 +109,11 @@ class Learner:
             batch_size=s.batch,
             hidden=s.hidden,
             initial_alpha=s.first_alpha,
+            tau=s.tau,
         )
         self.sac = SAC(
             self.inputs + s.memory, sac, s.learning_rate * s.last_rate, lessons,
-            average_critics=True, beta2=0.95,
+            average_critics=not s.careful, beta2=0.95,
             entropy_reward=s.entropy_reward, controls=task.actions,
             unit_weights=s.unit_weights, atoms=s.atoms,
         )  # fmt: skip
@@ -318,6 +322,22 @@ class Learner:
             done = int(np.asarray(c["at"])) * self.task.copies
             out.append({"steps": done, "reward": float(total), "failed": float(failed)})
         self.carry = c
+        return out
+
+    def run_many(self, steps: int, seeds: list[int], tests: int = 10) -> list[list[dict[str, Any]]]:
+        """`run` for several seeds at once, which on a GPU takes little longer than one. Only for
+        small tasks: each has a replay of its own. The players are not kept."""
+        c = jax.vmap(self.start)(jax.vmap(jax.random.key)(jnp.asarray(seeds)))
+        practise = jax.jit(jax.vmap(self._play_and_learn, in_axes=(0, None)), donate_argnums=0)
+        test = jax.jit(jax.vmap(self._play_test, in_axes=(0, None)))
+        rounds = max(1, round(steps / tests / (self.steps * self.task.copies)))
+        out: list[list[dict[str, Any]]] = [[] for _ in seeds]
+        for k in range(tests):
+            c, _ = practise(c, jnp.arange(rounds))
+            total, failed = test(c, jax.random.key(1_000_000 + k))
+            done = (k + 1) * rounds * self.steps * self.task.copies
+            for row, reward, share in zip(out, total, failed, strict=True):
+                row.append({"steps": done, "reward": float(reward), "failed": float(share)})
         return out
 
     # --- keeping what it learned ---

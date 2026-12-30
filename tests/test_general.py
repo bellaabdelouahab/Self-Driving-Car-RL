@@ -25,7 +25,13 @@ def car() -> tasks.Cars:
 
 
 @pytest.mark.parametrize(
-    "make", [lambda: tasks.Pendulum(8), lambda: tasks.BlindPendulum(8), lambda: tasks.Drone(8)]
+    "make",
+    [
+        lambda: tasks.Pendulum(8),
+        lambda: tasks.BlindPendulum(8),
+        lambda: tasks.Drone(8),
+        lambda: tasks.Ice(8),
+    ],
 )
 @pytest.mark.parametrize("settings", [SMALL, REMEMBERS, ALL_ON])
 def test_the_same_learner_runs_on_every_task(make, settings) -> None:
@@ -236,3 +242,37 @@ def test_the_app_drives_like_the_learner_did(tmp_path) -> None:
         last = learner.sac.deterministic(c["average"], jnp.concatenate([x, held["h"]], axis=1))
         action = player.choose_action(obs, np.asarray(env.context), deterministic=True)
         assert action == pytest.approx(np.asarray(last), abs=5e-3)
+
+
+def test_it_trusts_only_guesses_that_beat_the_average() -> None:
+    """Of two numbers, one can be guessed two steps ahead and the other never."""
+    model = Memory(3, 1, 8, ahead=4, own_ahead=True)
+    happened = jax.random.normal(jax.random.key(0), (4, 50, 20, 2))
+    off = jnp.stack([jnp.zeros((4, 50, 20)), happened[..., 1] ** 2 + 0.1], axis=-1)
+    off = off.at[2:, ..., 0].set(9.0)
+    trust = np.asarray(model.trust(off, happened, jnp.ones((4, 50, 20, 1))))[:, 0, 0]
+    assert trust[:, 0] == pytest.approx([1, 1, 1, 0], abs=0.01)
+    assert trust[:, 1] == pytest.approx([1, 0, 0, 0], abs=0.01)
+
+
+def test_grip_decides_how_fast_the_small_car_can_turn() -> None:
+    task = tasks.Ice(1)
+    zero = jnp.zeros(())
+    phases = jnp.zeros(3)
+    turning = jnp.array([1.0, 0.0])
+    slides = []
+    for grip in (1.0, 0.25):
+        s = (zero, zero, zero, jnp.asarray(6.0), zero, phases, jnp.asarray(grip))
+        s, reward, failed = task.move(s, turning)
+        assert not failed and float(reward) == pytest.approx(0.03, abs=0.001)
+        slides.append(abs(float(s[4])))
+    assert slides[0] == pytest.approx(0, abs=1e-4) and slides[1] > 0.1
+
+
+def test_seeds_trained_together_learn_the_same_as_alone() -> None:
+    settings = REMEMBERS.replace(updates_per_batch=1.0)
+    learner = Learner(tasks.Pendulum(8), settings, steps=800)
+    together = learner.run_many(800, [0, 1], tests=2)
+    alone = learner.run(800, seed=1, tests=2)
+    assert [t["steps"] for t in together[1]] == [t["steps"] for t in alone]
+    assert [t["reward"] for t in together[1]] == pytest.approx([t["reward"] for t in alone], 1e-3)

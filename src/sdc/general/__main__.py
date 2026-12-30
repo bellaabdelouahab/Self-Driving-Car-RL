@@ -17,7 +17,8 @@ from sdc.general.learner import Learner, LearnerSettings
 
 COPIES = 1024
 EXAM_COPIES = 256
-STEPS = {"Pendulum": 4_000_000, "BlindPendulum": 4_000_000, "Drone": 8_000_000}
+SMALL_EXAM_COPIES = 1024
+STEPS = {"Pendulum": 4_000_000, "BlindPendulum": 4_000_000, "Drone": 8_000_000, "Ice": 4_000_000}
 CAR_STEPS = 20_000_000
 KINDS = {"now": {}, "looks": {"looks": 4}, "memory": {"memory": 256}}
 
@@ -55,12 +56,16 @@ def main() -> None:
     p.add_argument("--save", type=Path, help="a folder for the trained players")
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
-    for seed in args.seeds:
+    if args.together and (args.save or not set(args.tasks) <= set(STEPS)):
+        p.error("--together is for small tasks, and can't save the players")
+    for seeds in [args.seeds] if args.together else [[seed] for seed in args.seeds]:
+        seed = seeds[0]
         for name in args.tasks:
             exam: tasks.Task | None = None
             task: tasks.Task
             if name in STEPS:
-                task, steps = getattr(tasks, name)(args.copies), STEPS[name]
+                make, steps = getattr(tasks, name), STEPS[name]
+                task, exam = make(args.copies), make(SMALL_EXAM_COPIES)
             else:
                 (task, exam), steps = (
                     cars(name, seed, args.copies, args.roads, args.told),
@@ -74,13 +79,17 @@ def main() -> None:
                     exam,
                     args.steps or steps,
                 )
-                tests = learner.run(args.steps or steps, seed, args.tests)
-                row = {"task": Path(name).stem, "kind": kind, "seed": seed, "tests": tests}
-                row |= {"change": args.change, "copies": args.copies, "roads": args.roads}
-                row["told"] = args.told
+                if args.together:
+                    results = learner.run_many(args.steps or steps, seeds, args.tests)
+                else:
+                    results = [learner.run(args.steps or steps, seed, args.tests)]
+                row = {"task": Path(name).stem, "kind": kind, "change": args.change}
+                row |= {"copies": args.copies, "roads": args.roads, "told": args.told}
+                row["seconds"] = round(time.time() - began)
                 with open(args.out, "a") as f:
-                    f.write(json.dumps({**row, "seconds": round(time.time() - began)}) + "\n")
-                print(json.dumps({**row, "tests": tests[-1]}), flush=True)
+                    for one, tests in zip(seeds, results, strict=True):
+                        f.write(json.dumps({**row, "seed": one, "tests": tests}) + "\n")
+                        print(json.dumps({**row, "seed": one, "tests": tests[-1]}), flush=True)
                 if args.save:
                     told = "_told" if args.told else ""
                     learner.save(args.save / f"{Path(name).stem}_{kind}{told}_{seed}.npz")
