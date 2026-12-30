@@ -209,3 +209,30 @@ def test_it_learns_slower_and_slower_until_the_end_of_practice() -> None:
     learner.run(400, tests=1)
     with pytest.raises(SettingsError):
         SMALL.replace(last_rate=0.0)
+
+
+def test_the_app_drives_like_the_learner_did(tmp_path) -> None:
+    """An exported driver chooses the same actions as the one that was trained."""
+    from sdc.drivers.load import load_player
+    from sdc.general.export import export
+    from sdc.training.settings import TrainSettings
+
+    s = TrainSettings(car="red", transitions=1000, eval_seconds=2.0)
+    s.save(tmp_path / "settings.json")
+    settings = LearnerSettings(memory=16, hidden=(16, 16), batch=32, warm_up=50)
+    learner = Learner(car(), settings)
+    learner.run(200, tests=1)
+    learner.save(tmp_path / "player.npz")
+    export(tmp_path / "player.npz", tmp_path / "settings.json", tmp_path / "run", 16)
+
+    env, c = learner.task.env, learner.carry
+    player = load_player(tmp_path / "run" / "best.keras", env.obs_size, env.context_size)
+    rng = np.random.default_rng(0)
+    held, last = learner.memory.empty(8), jnp.zeros((8, 3))
+    for _ in range(5):
+        obs = rng.normal(size=(8, env.obs_size)).astype(np.float32)
+        x = Seen.scale(c["seen"], jnp.concatenate([obs, last], axis=1))
+        held = learner.memory.watch(c["lstm"], held, x)
+        last = learner.sac.deterministic(c["average"], jnp.concatenate([x, held["h"]], axis=1))
+        action = player.choose_action(obs, np.asarray(env.context), deterministic=True)
+        assert action == pytest.approx(np.asarray(last), abs=5e-3)

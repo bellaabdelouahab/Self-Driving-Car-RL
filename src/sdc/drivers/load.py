@@ -5,10 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import keras
-import numpy as np
 
 from sdc.drivers.ddqn import DDQN, DDQNSettings
-from sdc.drivers.memory import Remembering, memory_path
+from sdc.drivers.memory import Remembering, extra_inputs, memory_path
 from sdc.drivers.networks import hidden_of, inputs_of
 from sdc.drivers.sac import CONTROLS, SAC, SACSettings
 
@@ -25,12 +24,9 @@ def load_player(
     model = keras.models.load_model(path, safe_mode=True)
     outputs = int(model.output_shape[-1])
     hidden = hidden_of(model)
-    # a driver with memory (drivers/memory.py) also reads its belief, after the observation
+    # a driver with memory (drivers/memory.py) also reads what it remembers, after the observation
     remembers = memory_path(path).exists()
-    belief = 0
-    if remembers:
-        with np.load(memory_path(path)) as data:
-            belief = len(data["belief_b"] if "belief_b" in data else data["guess_b"])
+    belief = extra_inputs(memory_path(path), obs_size) if remembers else 0
     width = inputs_of(model) - obs_size - belief
     if not 0 <= width <= context_size:
         raise ValueError(

@@ -85,7 +85,8 @@ def stack_tracks(tracks: list[Track], env: EnvSettings, seed: int = 0) -> tuple[
             size=jnp.asarray([t.sdf.shape for t in tracks]),
             origin=jnp.asarray(np.stack([t.origin for t in tracks])),
             line=jnp.asarray(np.stack([pad(t.centerline, (points, 2)) for t in tracks])),
-            cum=jnp.asarray(np.stack([pad(t._s, (points + 1,)) for t in tracks])),
+            # endless padding keeps it in rising order, which `pose_at` searches by
+            cum=jnp.asarray(np.stack([pad(t._s, (points + 1,), np.inf) for t in tracks])),
             points=jnp.asarray([len(t.centerline) for t in tracks]),
             width=jnp.asarray(np.stack([pad(t.width, (points,), 1.0) for t in tracks])),
             heading=jnp.asarray(np.stack([pad(t.headings, (points,)) for t in tracks])),

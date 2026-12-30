@@ -553,3 +553,20 @@ def test_spread_starts_put_cars_all_along_their_drives() -> None:
     env = GpuEnv(Car.builtin(s.car), TrackPool(1, seed=0).tracks, s.env, 256)
     ages = np.asarray(Loop(env, s, s.jax).start(jax.random.key(0), None)["cars"].steps)
     assert ages.min() < 0.05 * s.env.max_steps < 0.95 * s.env.max_steps < ages.max()
+
+
+def test_cars_start_on_the_road_when_the_roads_differ_in_length() -> None:
+    """Short roads are padded to the longest one. Cars used to start metres beside them."""
+    from sdc.gpu.track import pose_at
+
+    tracks = TrackPool(6, seed=50_000).tracks
+    env = GpuEnv(Car.builtin("red"), tracks, EnvSettings(), 256)
+    assert len(set(np.asarray(env.tracks.points))) > 1
+    cars, _ = env.reset(jax.random.key(0))
+    assert float(env.clearance(cars).min()) > 0
+    for k, track in enumerate(tracks):
+        along = np.linspace(0, track.length, 50, endpoint=False)
+        x, y, _, _ = pose_at(env.tracks, jnp.full(50, k), jnp.asarray(along), jnp.ones(50))
+        poses = [track.pose_at(float(s)) for s in along]
+        assert np.asarray(x) == pytest.approx([p.x for p in poses], abs=1e-2)
+        assert np.asarray(y) == pytest.approx([p.y for p in poses], abs=1e-2)

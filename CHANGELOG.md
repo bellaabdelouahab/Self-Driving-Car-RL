@@ -18,6 +18,7 @@
 - One click in the Driver menu puts a driver at the wheel. A driver that finishes training joins the list and takes it.
 - The code is sorted into five folders: simulator, drivers, training, app, gpu.
 - A guide to the code (`docs/HOW_IT_WORKS.md`) and the story of the project (`docs/STORY.md`).
+- Fixed: training on the graphics card started some drives beside the road, already in a wall (about 7% of them in a test on 32 roads).
 - Training recipes moved to `experiments/*.json`; the old experiment scripts are gone.
 
 ## 2.1.0 (2026-12-22)

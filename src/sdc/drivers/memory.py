@@ -91,7 +91,8 @@ class Remembering:
     @classmethod
     def load(cls, driver: Any, path: Path) -> Remembering:
         with np.load(path) as data:
-            return cls(driver, dict(data))
+            kind = SelfTaught if "mean" in data else cls
+            return kind(driver, dict(data))
 
     def forget(self, mask: np.ndarray | None = None) -> None:
         every = slice(None) if mask is None else mask
@@ -127,3 +128,40 @@ class Remembering:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.driver, name)
+
+
+class SelfTaught(Remembering):
+    """A driver from the general learner (general/learner.py). It measures its senses itself, also
+    reads its last action, and is handed everything its memory holds."""
+
+    def __init__(self, driver: Any, params: dict[str, np.ndarray]) -> None:
+        super().__init__(driver, params)
+        self.last = np.zeros((0, len(self.p["mean"])))  # what it did last, after empty senses
+
+    def forget(self, mask: np.ndarray | None = None) -> None:
+        super().forget(mask)
+        self.last[slice(None) if mask is None else mask] = 0.0
+
+    def choose_action(
+        self, obs: np.ndarray, context: np.ndarray, deterministic: bool = False
+    ) -> Any:
+        if len(self.h) != len(obs):
+            self.h = self.c = np.zeros((len(obs), self.units))
+            self.last = np.zeros((len(obs), len(self.p["mean"])))
+        x = self.last.copy()
+        x[:, : obs.shape[1]] = obs
+        x = np.clip((x - self.p["mean"]) / self.p["spread"], -10, 10)
+        self.h, self.c = lstm_step(self.p, self.h, self.c, x)
+        action = self.driver.choose_action(
+            np.hstack([x, self.h]).astype(np.float32), context, deterministic=deterministic
+        )
+        self.last[:, obs.shape[1] :] = action
+        return action
+
+
+def extra_inputs(path: Path, obs_size: int) -> int:
+    """How many numbers the memory at `path` hands the driver besides the observation."""
+    with np.load(path) as data:
+        if "mean" in data:
+            return len(data["mean"]) - obs_size + data["wh"].shape[0]
+        return len(data["belief_b"] if "belief_b" in data else data["guess_b"])

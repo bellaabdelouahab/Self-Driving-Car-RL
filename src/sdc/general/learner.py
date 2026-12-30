@@ -32,7 +32,7 @@ class LearnerSettings(Settings):
     batch: int = 2048
     updates_per_batch: float = 8.0  # times each step is learned from, on average
     learning_rate: float = 3e-4
-    last_rate: float = 1.0  # share of it left at the end of practice, falling all along
+    last_rate: float = 0.1  # share of it left at the end of practice, falling all along
     gamma: float = 0.99
     tries_kept: float = 2.0  # how many whole tries of every copy the replay holds
     most_kept: int = 2_000_000  # steps
