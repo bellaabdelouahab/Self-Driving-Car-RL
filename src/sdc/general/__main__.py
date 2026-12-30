@@ -52,6 +52,7 @@ def main() -> None:
     p.add_argument("--roads", type=int, help="the car practises on, instead of the file's")
     p.add_argument("--told", action="store_true", help="the car senses its grip and faults")
     p.add_argument("--change", type=json.loads, default={}, help="learner settings, as JSON")
+    p.add_argument("--together", action="store_true", help="all seeds at once, for small tasks")
     p.add_argument("--tests", type=int, default=10)
     p.add_argument("--save", type=Path, help="a folder for the trained players")
     p.add_argument("--out", type=Path, required=True)
