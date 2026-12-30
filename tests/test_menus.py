@@ -57,7 +57,15 @@ def test_the_driver_list_marks_and_picks(runs_folder):
     w = window("racer")
     drivers = DriverList(w)
     names = [r.name for r in drivers.runs]
-    assert sorted(names) == ["adaptive", "all-rounder", "drifter", "quick", "racer", "steady"]
+    assert sorted(names) == [
+        "adaptive",
+        "all-rounder",
+        "drifter",
+        "quick",
+        "racer",
+        "self-taught",
+        "steady",
+    ]
     drivers.mark()
     active = [b.text for b in drivers.items if isinstance(b, Button) and b.active]
     assert active == ["Racer"]
@@ -74,7 +82,7 @@ def test_a_new_driver_joins_the_list(runs_folder):
 
 def test_every_built_in_driver_says_what_it_is_good_at(runs_folder):
     cards = DriverList(window()).items
-    assert [c.text for c in cards][:2] == ["Quick", "Racer"]  # the best all round comes first
+    assert [c.text for c in cards][:2] == ["Quick", "Self-taught"]  # the best all round comes first
     assert all(c.about.ratings and len(c.about.ratings) == len(RATINGS) for c in cards)
 
 

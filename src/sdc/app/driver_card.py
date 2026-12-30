@@ -40,6 +40,7 @@ class About:
 
 # speed on smooth tracks, crashes on sharp ones, and crashes on both at 70% grip
 BUILTIN = {
+    "self-taught": About("Worked out grip and faults by itself. Fast, a bit bold", (5, 4, 4)),
     "racer": About("The fastest, on smooth tracks and good tyres", (5, 3, 1)),
     "quick": About("Fast and safe on any track. The best all round", (4, 5, 5)),
     "drifter": About("Slides through the corners. For the show", (3, 5, 2)),
