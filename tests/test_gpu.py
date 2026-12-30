@@ -449,3 +449,20 @@ def test_history_holds_what_the_car_saw_earlier() -> None:
         frames.append(out.obs[:, :f])
     for k in range(1, 5):
         assert (out.obs[:, k * f : (k + 1) * f] == frames[-1 - k * stride]).all()
+
+
+def test_cars_start_on_the_road_when_the_roads_differ_in_length() -> None:
+    """Short roads are padded to the longest one. Cars used to start metres beside them."""
+    from sdc.gpu.track import pose_at
+
+    tracks = TrackPool(6, seed=50_000).tracks
+    env = GpuEnv(Car.builtin("red"), tracks, EnvSettings(), 256)
+    assert len(set(np.asarray(env.tracks.points))) > 1
+    cars, _ = env.reset(jax.random.key(0))
+    assert float(env.clearance(cars).min()) > 0
+    for k, track in enumerate(tracks):
+        along = np.linspace(0, track.length, 50, endpoint=False)
+        x, y, _, _ = pose_at(env.tracks, jnp.full(50, k), jnp.asarray(along), jnp.ones(50))
+        poses = [track.pose_at(float(s)) for s in along]
+        assert np.asarray(x) == pytest.approx([p.x for p in poses], abs=1e-2)
+        assert np.asarray(y) == pytest.approx([p.y for p in poses], abs=1e-2)
