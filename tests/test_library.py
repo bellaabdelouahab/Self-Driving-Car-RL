@@ -138,7 +138,9 @@ def test_evaluation_drives_can_outlast_training_episodes(tmp_path, monkeypatch):
     monkeypatch.setattr(
         trainer,
         "evaluate",
-        lambda agent, car, tracks, env, *a: seen.append(env) or real(agent, car, tracks, env, *a),
+        lambda agent, car, tracks, env, *a, **k: (
+            seen.append(env) or real(agent, car, tracks, env, *a, **k)
+        ),
     )
     settings = TrainSettings(
         transitions=400,

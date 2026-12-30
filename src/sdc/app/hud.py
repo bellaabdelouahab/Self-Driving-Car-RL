@@ -160,20 +160,29 @@ class HudBar(Widget):
         _fit(fill, Rect(line.x, line.y, line.w * (self.info.laps % 1), thick))
 
 
+MOST_BARS, BARS_TALL = 24, 1.4  # how many, and how tall in rows
+
+
 class StatsCard(Widget):
     """A titled card of name / value rows, e.g. a training run's progress."""
 
     def __init__(self, title: str, rows: int, width: float = WIDTH) -> None:
         super().__init__()
         self.title, self.rows, self.width = title, rows, width
+        self.bars: Sequence[float] = ()
         self.lines: Sequence[tuple[str, str]] = [("", "")] * rows
         self.status = ""
 
     def measure(self, ui: float) -> tuple[float, float]:
-        return self.width * ui, (1.4 + 0.8 * self.rows) * ROW * ui + 3.2 * PAD * ui
+        return self.width * ui, (
+            1.4 + 0.8 * self.rows + BARS_TALL + 0.3
+        ) * ROW * ui + 3.2 * PAD * ui
 
-    def show(self, title: str, status: str, lines: Sequence[tuple[str, str]]) -> None:
-        self.title, self.status, self.lines = title, status, lines
+    def show(
+        self, title: str, status: str, lines: Sequence[tuple[str, str]], bars: Sequence[float] = ()
+    ) -> None:
+        """`bars`: a bar for each, the last ones if there are many."""
+        self.title, self.status, self.lines, self.bars = title, status, lines, bars[-MOST_BARS:]
         self.refresh()
 
     def make(self) -> None:
@@ -185,6 +194,8 @@ class StatsCard(Widget):
         for _ in range(self.rows):
             self._label(DIM)
             self._label(TEXT)
+        for _ in range(MOST_BARS):
+            self._rect(ACCENT)
 
     def refresh(self) -> None:
         if not self.built:
@@ -207,6 +218,12 @@ class StatsCard(Widget):
             label.text, label.font_size, label.position = name, FONT * ui, (left, y, 0)
             number.text, number.font_size, number.anchor_x = value, FONT * ui, "right"
             number.position = (right, y, 0)
+        step, most = (right - left) / MOST_BARS, max([*self.bars, 1.0])
+        for k, bar in enumerate(cells[2 * self.rows :]):
+            bar.visible = k < len(self.bars)
+            if bar.visible:
+                tall = max(BARS_TALL * ROW * ui * max(self.bars[k], 0) / most, 2 * ui)
+                _fit(bar, Rect(left + k * step, r.y + pad, step * 0.75, tall))
 
 
 def hud_info(w: Window) -> HudInfo:

@@ -50,7 +50,14 @@ from sdc.simulator.rewards import RewardWeights
 from sdc.simulator.settings import EnvSettings
 from sdc.simulator.track import Track
 from sdc.training.demos import DemoRecorder
-from sdc.training.library import RunInfo, SavedTraining, list_runs, read_run, saved_trainings
+from sdc.training.library import (
+    RunInfo,
+    SavedTraining,
+    list_runs,
+    read_run,
+    rename_run,
+    saved_trainings,
+)
 
 if TYPE_CHECKING:  # TensorFlow takes seconds to load; driving and drawing don't need it
     from sdc.drivers.base import Agent
@@ -60,6 +67,8 @@ FOLLOW_ZOOM = 4.0  # zoom used when following starts from further out
 CHASE_VIEW = 15.0  # metres of track the window's height shows when the chase view starts
 NO_LIMIT = 1e6  # seconds
 GOOD_TYRES = 1.1  # friction of the tyres on the car you drive
+UNNAMED = "trained-"  # what a training is called, with the date, until it gets a name
+TEST_EVERY = 20_000  # steps; often, to see it get better
 RANDOM_TRACKS = 32  # how many a training makes for itself
 MOST_OWED = 3  # steps to catch up on; a computer that is slower than that runs slower
 MAX_STEP_TIME = 0.012  # seconds of stepping per tick at "max" speed, so the window stays smooth
@@ -106,6 +115,8 @@ class Window(pyglet.window.Window):
         self.train_cars = train_settings.env.cars if train_settings else 16
         self.train_steps = train_settings.transitions if train_settings else 1_000_000
         self.saved = saved_trainings(runs_dir())
+        self.unnamed: Path | None = None  # a training that has just been saved
+        self.new_name = ""  # and the name it gets once it has loaded
         self.go_on_with: SavedTraining | None = None  # None: train a new driver
         self.train_shown: int | None = None  # how many of those to draw; None: all
         self.training: LocalTraining | None = None
@@ -133,7 +144,7 @@ class Window(pyglet.window.Window):
         self.menu = BottomMenu(all_tabs(self), controls(self))
         self.menu.pinned = lambda: self.draw_tool.active  # the track tools stay while drawing
         self.hud = HudBar()
-        self.train_card = StatsCard("Training", 5)
+        self.train_card = StatsCard("Training", 7)
         self.ui_batch = pyglet.graphics.Batch()
         self.top_batch = pyglet.graphics.Batch()  # the welcome screen, over everything
         self.welcome = Welcome(
@@ -471,7 +482,9 @@ class Window(pyglet.window.Window):
         if self.train_together:
             goal |= {"random_start": False, "both_directions": False}
         changes: dict[str, Any] = {"env": goal, "transitions": self.train_steps}
-        folder = runs_dir() / time.strftime("trained-%Y%m%d-%H%M%S")
+        if self.train_settings is None:
+            changes["eval_every"] = TEST_EVERY
+        folder = runs_dir() / time.strftime(f"{UNNAMED}%Y%m%d-%H%M%S")
         tracks = self._practice_tracks(folder)
         if tracks is None:
             self.train_status = "no saved tracks yet: draw one in Track"
@@ -486,7 +499,7 @@ class Window(pyglet.window.Window):
         self._follow_new_training(training)
 
     def _follow_new_training(self, training: LocalTraining) -> None:
-        self.training = training
+        self.training, self.unnamed = training, None
         training.pause(self.paused)
         self.train_status = ""
         self._layout_ui()  # the bar at the top makes room for the card
@@ -530,6 +543,30 @@ class Window(pyglet.window.Window):
         if self.training is not None:
             self.training.train_for(steps)
 
+    def name_training(self, name: str) -> None:
+        """Name the training that was just saved; without a name it keeps its date."""
+        folder, self.train_status = self.unnamed, ""
+        if folder is None or not name.strip():
+            self.unnamed = None
+            return
+        if self.loader.name:  # Windows can't rename a folder that is being read
+            self.new_name, self.train_status = name, "one moment, still loading it"
+            return
+        self.new_name = ""
+        try:
+            new = rename_run(folder, name)
+        except (OSError, SettingsError) as e:
+            self.train_status = str(e)[:60]
+            return
+        self.unnamed = None
+        if self.driver_name == folder.name:
+            self.driver_name = new.name
+        chosen = self.go_on_with is not None and self.go_on_with.folder == folder
+        self.saved = saved_trainings(runs_dir())
+        if chosen:
+            self.choose_training(next(s for s in self.saved if s.folder == new))
+        self.train_status = f"saved as {new.name}"
+
     def keep_this_track(self) -> None:
         """Practise only on the track the training is on now, and add it to yours."""
         ids = [t.spec.id for t in self.tracks]
@@ -571,6 +608,9 @@ class Window(pyglet.window.Window):
         self.train_status = training.ended
         self._layout_ui()
         self._start_here()
+        if (training.folder / "checkpoint").exists() and training.folder.name.startswith(UNNAMED):
+            self.unnamed = training.folder  # the Train panel asks for a name
+            self.menu.show("Train")
         if (training.folder / "best.keras").exists():  # let the new driver show what it can do
             self.pick_driver(read_run(training.folder))
 
@@ -652,6 +692,8 @@ class Window(pyglet.window.Window):
     def tick(self) -> None:
         """20 times a second."""
         self._take_driver()
+        if self.new_name and not self.loader.name:
+            self.name_training(self.new_name)
         if self.training is not None:
             self._follow_training()
             return
@@ -755,14 +797,17 @@ class Window(pyglet.window.Window):
 
     def _show_cards(self) -> None:
         """The cards at the top, each only while it has something to show."""
-        if self.draw_tool.active:
+        if self.draw_tool.active:  # the drawing tools are there then
             self.hud.delete()
-        else:
-            if not self.hud.built:
-                self.hud.build(self.ui_batch, None)
-            self.hud.show(hud_info(self))
-        if self.training is not None:
-            self.train_card.show("Training", self.training.phase, self.training.lines())
+            self.train_card.delete()
+            return
+        if not self.hud.built:
+            self.hud.build(self.ui_batch, None)
+        self.hud.show(hud_info(self))
+        if (run := self.training) is not None:
+            if not self.train_card.built:
+                self.train_card.build(self.ui_batch, None)
+            self.train_card.show("Training", run.phase, run.lines(), run.tests)
 
     @property
     def ui_scale(self) -> float:
@@ -813,6 +858,12 @@ class Window(pyglet.window.Window):
 
     def on_key_press(self, symbol: int, modifiers: int) -> None:
         self.router.dispatch("on_key_press", symbol, modifiers)
+
+    def on_text(self, text: str) -> None:
+        self.router.dispatch("on_text", text)
+
+    def on_text_motion(self, motion: int) -> None:
+        self.router.dispatch("on_text_motion", motion)
 
     def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> None:
         self.router.dispatch("on_mouse_press", x, y, button, modifiers)

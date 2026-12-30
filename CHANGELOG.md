@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- You see the driver's test drives while it trains, where the picture used to freeze, and a bar for each test so far. A new training is tested every 20,000 steps.
+- When a training stops you can give the driver a name.
+- The terminal shows a line per test instead of TensorFlow's notes.
 - The Track panel shows small pictures of your tracks: click one to drive it.
 - Drawing a track stays smooth however long it gets. A loop closes by itself when you come back to the start, and Close the loop finds a way back from much further off.
 - Smoother all round: slanted edges aren't jagged any more, text uses your system's own font, lists glide when you scroll and the road follows the pen without steps.

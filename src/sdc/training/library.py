@@ -27,6 +27,7 @@ from sdc.simulator.track import Track, TrackSpec
 # per step and car; laps is progress so far over the track length
 # trained drivers that ship with the package, so there's something to watch from the start
 BUILTIN_DRIVERS = Path(str(files("sdc") / "assets" / "drivers"))
+LONGEST_NAME = 24  # characters
 # best.keras of built-in drivers that a better one took the place of
 REPLACED = {
     "5d6a14681b848d2ef07e33c543393c39b0b5e7606b3287caca0dfa8b35b97ba7",  # the first quick
@@ -169,15 +170,43 @@ class RunInfo:
         return f"{mode}, {self.transitions:,} of {self.goal:,}, {score}"
 
 
+def tests_of(folder: Path) -> list[dict[str, float]]:
+    """Every exam of a run, the first one first."""
+    if not (folder / "eval.csv").exists():
+        return []
+    with open(folder / "eval.csv", newline="") as f:
+        return [{k: float(v) for k, v in row.items()} for row in csv.DictReader(f)]
+
+
+def rename_run(folder: Path, name: str) -> Path:
+    """Give a run another name. Its folder is called that too, so `sdc view <name>` finds it."""
+    words = "".join(c if c.isalnum() or c in " -_" else " " for c in name).split()
+    clean = " ".join(words)[:LONGEST_NAME].strip()
+    if not clean:
+        raise SettingsError("type a name first")
+    new = folder.parent / clean
+    if new == folder:
+        return folder
+    if new.exists():
+        raise SettingsError(f"there already is a {clean}")
+    folder.rename(new)
+    settings = json.loads((new / "settings.json").read_text())
+    inside = str(folder)  # a track it practised on may be kept in the folder itself
+    files = [
+        str(new / Path(f).name) if str(Path(f).parent) == inside else f
+        for f in settings.get("track_files", ())
+    ]
+    if files != list(settings.get("track_files", ())):
+        settings["track_files"] = files
+        (new / "settings.json").write_text(json.dumps(settings, indent=2))
+    return new
+
+
 def read_run(folder: Path) -> RunInfo:
     try:
         settings = json.loads((folder / "settings.json").read_text())
     except (OSError, ValueError) as e:
         raise SettingsError(f"{folder.name} has no readable settings.json") from e
-    evals: list[dict[str, float]] = []
-    if (folder / "eval.csv").exists():
-        with open(folder / "eval.csv", newline="") as f:
-            evals = [{k: float(v) for k, v in row.items()} for row in csv.DictReader(f)]
     env = settings.get("env", {})
     weights = {k: v for k, v in env.get("rewards", {}).items() if k != "schema"}
     return RunInfo(
@@ -187,7 +216,7 @@ def read_run(folder: Path) -> RunInfo:
         bool(env.get("drift", False)),
         weights,
         int(settings.get("transitions", 0)),
-        evals,
+        tests_of(folder),
     )
 
 

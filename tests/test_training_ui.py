@@ -6,12 +6,13 @@ import pytest
 
 from sdc.app.live_training import LocalTraining
 from sdc.app.scene import Scene, Timeline
+from sdc.settings import SettingsError
 from sdc.simulator.car import Car
 from sdc.simulator.car_condition import Tuning
 from sdc.simulator.env import BatchedEnv
 from sdc.simulator.random_tracks import TrackPool
 from sdc.simulator.settings import EnvSettings
-from sdc.training.library import saved_trainings
+from sdc.training.library import rename_run, saved_trainings
 from sdc.training.trainer import Throttle, Trainer
 from test_ddqn import tiny_run
 
@@ -221,7 +222,8 @@ def test_the_track_and_the_car_can_change_while_it_trains(tmp_path):
         report=report,
         changes=lambda: todo.pop(0) if todo else [],
     )
-    assert len(seen) == 2 and seen[1] == mine.id  # there at once, and it stays there
+    practised = [name for name in seen if not name.startswith("gen-10000")]  # that's the exam's
+    assert len(practised) >= 2 and set(practised[1:]) == {mine.id}  # there at once, and it stays
     assert trainer.env.condition.tuning == slippery and trainer.env.car_drift.all()
     again = Trainer(tmp_path / "run")  # and a resumed run goes on like that
     assert again.settings.env.drift and [t.spec.id for t in again.pool.tracks] == [mine.id]
@@ -248,6 +250,29 @@ def test_a_resumed_training_is_the_one_that_was_stopped(tmp_path):
     again.keep_settings(transitions=2400)
     again.run()
     assert again.transitions >= 2400 and again.agent.updates > trainer.agent.updates
+
+
+def test_a_renamed_training_still_goes_on(tmp_path):
+    folder = tmp_path / "trained-1"
+    folder.mkdir()
+    track = folder / "practice.track.json"
+    TrackPool(1, seed=77).tracks[0].spec.save(track)
+    Trainer(folder, tiny_run().replace(train_tracks=0, track_files=(str(track),))).checkpoint()
+    (tmp_path / "taken").mkdir()
+    with pytest.raises(SettingsError):
+        rename_run(folder, "taken")
+    new = rename_run(folder, " My/racer ")
+    assert new.name == "My racer" and not folder.exists()
+    assert len(Trainer(new).pool.tracks) == 1
+
+
+def test_an_exam_can_be_watched(tmp_path):
+    trainer = Trainer(tmp_path / "run", tiny_run(transitions=900))
+    frames = []
+    trainer.run(report=lambda kind, data: frames.append(data) if kind == "frame" else None)
+    testing = [f["testing"] for f in frames]
+    assert any(testing) and not testing[0]
+    assert all(len(f["x"]) == 2 for f in frames if f["testing"])  # the exam's own cars
 
 
 def test_the_best_driver_is_the_best_with_the_car_as_it_is_now(tmp_path):

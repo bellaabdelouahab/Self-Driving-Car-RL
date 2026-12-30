@@ -8,7 +8,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from sdc.app.driver_card import title
-from sdc.app.fields import Pick
+from sdc.app.fields import NameBox, Pick
 from sdc.app.layout import Column, Shown
 from sdc.app.live_training import FOREVER
 from sdc.app.menu import Tab
@@ -24,6 +24,7 @@ from sdc.app.widgets import (
 )
 from sdc.settings import SettingsError
 from sdc.simulator.rewards import RewardWeights
+from sdc.training.library import LONGEST_NAME
 
 if TYPE_CHECKING:
     from sdc.app.window import Window
@@ -151,6 +152,21 @@ def train_tab(w: Window) -> Tab:
         if names[goal.index] != CUSTOM:
             about.text = GOALS[names[goal.index]][1]
         training, saved = w.training, w.go_on_with
+        asking = w.unnamed is not None
+        if asking and not ask.on:
+            name.value = ""
+        rest.show(not asking)
+        after.show(not asking)
+        if asking and not ask.on:
+            ask.show(True)
+            w.menu.start_typing(name)
+        ask.show(asking)
+        if asking:
+            about_name = "without a name it is called after today's date"
+            progress.text = (
+                f"{w.train_status}\n{about_name}"  # always two lines, or the panel jumps
+            )
+            return
         choose.show(training is None)
         new.show(training is None and saved is None)
         live.show(training is not None or saved is None)
@@ -160,7 +176,11 @@ def train_tab(w: Window) -> Tab:
             w.menu_changed()
         if training is None and saved is not None:
             start.set_text("Continue training")
-            record = f"best {saved.best:.1f} laps" if saved.best is not None else "not tested yet"
+            record = (
+                f"best {max(saved.best, 0):.1f} laps"
+                if saved.best is not None
+                else "not tested yet"
+            )
             progress.text = (
                 f"{saved.steps:,} steps done, {record}\n"
                 f"{w.train_status or 'it goes on with the same goal, tracks and car'}"
@@ -168,7 +188,7 @@ def train_tab(w: Window) -> Tab:
             return
         if training is None:
             start.set_text("Start training")
-            progress.text = w.train_status or (
+            progress.text = (w.train_status and w.train_status + "\n ") or (
                 "it starts knowing nothing. When it's done\n"
                 "it takes the wheel and joins the Driver list"
             )
@@ -207,17 +227,19 @@ def train_tab(w: Window) -> Tab:
         True,
         w.menu_changed,
     )
+
+    def give_name() -> None:
+        w.menu.stop_typing()
+        w.name_training(name.value)
+
+    name = NameBox(LONGEST_NAME, give_name)
+    question = Label("Saved. What should it be called?")
+    ask = Shown(Column(question, name, BigButton("Done", give_name)), False, w.menu_changed)
     live = Shown(Column(where, top), True, w.menu_changed)
-    body = Column(
-        choose,
-        new,
-        live,
-        length,
-        Spacer(),
-        start,
-        progress,
-        more(w, Column(when, starts(w.train_together, start_together), seen)),
-    )
+    options = more(w, Column(when, starts(w.train_together, start_together), seen))
+    rest = Shown(Column(choose, new, live, length, Spacer(), start), True, w.menu_changed)
+    after = Shown(options, True, w.menu_changed)
+    body = Column(ask, rest, progress, after)
     return Tab(
         "Train",
         body,

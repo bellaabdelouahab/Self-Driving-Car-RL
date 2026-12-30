@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from sdc import __version__
 from sdc.paths import data_dir
+from sdc.quiet import hide_tensorflow_notes
 
 THEME_NAMES = ("circuit", "street", "rally", "night")
 
@@ -294,6 +295,8 @@ def bench_updates(obs_size: int, context_size: int, seconds: float) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command in ("view", "drive", "demo", "replay", "train") and not args.verbose:
+        hide_tensorflow_notes()
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(levelname)s %(name)s: %(message)s",

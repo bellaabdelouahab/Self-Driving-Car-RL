@@ -158,6 +158,8 @@ class Trainer:
         self.best_car: list[float] | None = None  # the car that score was driven with
         self.episodes = 0
         self.report: Report = lambda kind, data: None
+        self._shown_track: Track | None = None
+        self._shown_at = 0.0
         self.next_eval = s.eval_every
         self.next_checkpoint = s.checkpoint_every
         self.next_log = s.log_every
@@ -350,6 +352,7 @@ class Trainer:
             recorder,
             s.safety,
             self.env.condition.tuning,
+            watch=lambda env: self._show_cars(watching=False, exam=env),
         )
         if result is None:
             return None
@@ -379,16 +382,15 @@ class Trainer:
         lidar = self.env.senses.lidar
         goal = self.settings.transitions
         self.report("start", {"angles": lidar.angles, "mount": lidar.mount, "goal": goal})
-        self._shown_track: Track | None = None
-        self._shown_at = 0.0
 
-    def _show_cars(self, watching: bool) -> None:
-        """Where the cars are: every step if someone is watching, else ten times a second."""
-        env, st = self.env, self.env.state
+    def _show_cars(self, watching: bool, exam: BatchedEnv | None = None) -> None:
+        """Where the cars are: every step if someone is watching, else twenty times a second."""
+        env = exam or self.env
+        st = env.state
         if env.track is not self._shown_track:
             self._shown_track = env.track
             self.report("track", {"spec": env.track.spec})
-        if not watching and time.perf_counter() - self._shown_at <= 0.1:
+        if not watching and time.perf_counter() - self._shown_at <= 0.05:
             return
         self._shown_at = time.perf_counter()
         frame = {
@@ -401,6 +403,7 @@ class Trainer:
             "transitions": self.transitions,
             "episodes": self.episodes,
             "epsilon": self.exploration,
+            "testing": exam is not None,
         }
         self.report("frame", frame)
 

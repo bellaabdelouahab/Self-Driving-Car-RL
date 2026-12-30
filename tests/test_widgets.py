@@ -2,10 +2,10 @@ import numpy as np
 import pytest
 
 from sdc.app.clicks import InputRouter
-from sdc.app.fields import Pick
+from sdc.app.fields import NameBox, Pick
 from sdc.app.hud import LapTimer, lap_time
 from sdc.app.layout import Collapsible, Column, Row, Switch
-from sdc.app.menu import KEY_1, KEY_ESCAPE, KEY_H, BottomMenu, Tab
+from sdc.app.menu import KEY_1, KEY_BACKSPACE, KEY_ESCAPE, KEY_H, KEYS_ENTER, BottomMenu, Tab
 from sdc.app.panels import GOALS
 from sdc.app.scrolling import ScrollBox
 from sdc.app.welcome import Welcome
@@ -223,6 +223,19 @@ def test_a_click_beside_a_drop_down_only_closes_the_list():
     click(menu, pick.box())
     menu.on_key_press(KEY_ESCAPE, 0)
     assert menu.list is None and menu.panel is not None
+
+
+def test_a_name_can_be_typed_without_setting_off_shortcuts():
+    done = []
+    box = NameBox(8, lambda: done.append(box.value))
+    menu = open_menu(box)
+    click(menu, box.rect)
+    assert menu.on_key_press(KEY_1, 0) and menu.panel is not None  # not the first tab's key now
+    for text in ("My", " racer", "\r", "s"):
+        menu.on_text(text)
+    menu.on_text_motion(KEY_BACKSPACE)
+    menu.on_key_press(KEYS_ENTER[0], 0)
+    assert done == ["My race"] and not box.busy and not menu.on_text("x")
 
 
 def test_collapsible_grows_and_hides_its_body():

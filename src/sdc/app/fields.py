@@ -140,6 +140,34 @@ class Pick(Field):
         super().delete()
 
 
+class NameBox(Field):
+    """Click it and type a name. The menu passes the keys on while `busy`."""
+
+    def __init__(self, longest: int, on_done: Callable[[], None]) -> None:
+        super().__init__("")
+        self.longest, self.on_done = longest, on_done
+        self.value = ""
+
+    def box(self) -> Rect:
+        return self.rect
+
+    def measure(self, ui: float) -> tuple[float, float]:
+        return text_width("m" * self.longest, ui) + 2 * PAD * ui, 1.2 * ROW * ui
+
+    def shown(self) -> str:
+        if self.busy:
+            return self.value + "|"
+        return self.value or "click to type a name"
+
+    def type(self, text: str) -> None:
+        self.value = (self.value + "".join(c for c in text if c.isprintable()))[: self.longest]
+        self.refresh()
+
+    def erase(self) -> None:
+        self.value = self.value[:-1]
+        self.refresh()
+
+
 class Option(FlatButton):
     """A line in a drop-down list."""
 

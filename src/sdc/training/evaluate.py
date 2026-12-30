@@ -53,14 +53,15 @@ def evaluate(
     recorder: EvalRecorder | None = None,
     safety: SafetySettings | None = None,
     tuning: Tuning | None = None,
+    watch: Callable[[BatchedEnv], None] = lambda env: None,
 ) -> EvalResult | None:
     """One drive per car on every track, same starts every time. None if `stop()` turned true
-    before it finished."""
+    before it finished. `watch` is shown the world after every step."""
     env = BatchedEnv(car, tracks[0], settings.replace(cars=cars), seed=seed)
     env.tune(tuning or Tuning())
     drives: list[tuple[float, ...]] = []  # one row per drive, in the order of EvalResult
     for k, track in enumerate(tracks):
-        rows = drive_once(agent, env, track, seed + k, stop, recorder, safety)
+        rows = drive_once(agent, env, track, seed + k, stop, recorder, safety, watch)
         if rows is None:
             return None
         drives += rows
@@ -75,6 +76,7 @@ def drive_once(
     stop: Callable[[], bool],
     recorder: EvalRecorder | None,
     safety: SafetySettings | None,
+    watch: Callable[[BatchedEnv], None] = lambda env: None,
 ) -> list[tuple[float, ...]] | None:
     """Every car drives `track` until its drive ends."""
     obs = env.reset(seed=seed, track=track)
@@ -96,6 +98,7 @@ def drive_once(
         if recorder is not None:
             recorder.record(env, controls, ~finished)
         out = env.step(controls)
+        watch(env)
         if forget is not None:
             forget(out.terminated | out.truncated)
         total += np.where(finished, 0, out.reward)

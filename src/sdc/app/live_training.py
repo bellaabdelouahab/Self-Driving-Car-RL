@@ -19,6 +19,9 @@ import traceback
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sdc.quiet import hide_tensorflow_notes
+from sdc.training.library import tests_of
+
 if TYPE_CHECKING:
     from sdc.simulator.car_condition import Tuning
     from sdc.training.settings import TrainSettings
@@ -54,6 +57,7 @@ def _work(
     def changes() -> list[Change]:
         return waiting(wishes)
 
+    hide_tensorflow_notes()
     try:
         from sdc.training.settings import TrainSettings
         from sdc.training.trainer import Trainer
@@ -70,6 +74,11 @@ def _work(
         trainer.run(stop=stopping.is_set, report=report, pace=pace, changes=changes)
     except Exception as e:
         report("error", {"message": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()})
+
+
+def say(text: str) -> None:
+    """A line in the terminal, with the time."""
+    print(time.strftime("%H:%M:%S"), "", text, flush=True)
 
 
 def waiting(messages: Any, limit: int = 500) -> list[Any]:
@@ -116,6 +125,7 @@ class LocalTraining:
         self.stop_asked = 0.0  # when Stop was pressed
         self.phase = "getting ready"
         self.numbers: dict[str, Any] = {}  # the latest, by the names the trainer uses
+        self.tests = [row["laps"] for row in tests_of(folder)]  # laps in each test so far
         self.ended = ""  # how it ended, once it has
         self.process = ctx.Process(target=_work, args=args, daemon=True)
         self.process.start()
@@ -134,17 +144,26 @@ class LocalTraining:
         for kind, data in news:
             if kind == "start":
                 self.phase, self.numbers["goal"] = "learning", data["goal"]
+                say(f"training {self.folder.name}")
             elif kind == "goal":
                 self.numbers["goal"] = data["goal"]
             elif kind == "frame":
+                if not self.stop_asked:
+                    self.phase = "test drive" if data["testing"] else "learning"
                 for name in ("transitions", "episodes", "epsilon"):
                     self.numbers[name] = data[name]
             elif kind == "log":
                 self.numbers["laps"] = data["laps"]
             elif kind == "eval":
                 self.numbers["best"] = data["best"]
+                self.tests.append(data["laps"])
+                say(
+                    f"{data['transitions']:>11,} steps   test: {max(data['laps'], 0):4.1f} laps, "
+                    f"{data['crash_rate']:4.0%} crashed   best: {max(data['best'], 0):.1f} laps"
+                )
             elif kind == "done":
                 self.ended = f"{self.folder.name}: saved at {data['transitions']:,} steps"
+                say(self.ended)
             elif kind == "error":
                 self.ended = f"{self.folder.name} failed: {data['message'][:60]}"
                 print(data["trace"])
@@ -160,7 +179,9 @@ class LocalTraining:
 
         def show(name: str, form: str) -> str:
             value = self.numbers.get(name)
-            return "-" if value in (None, "") else form.format(value)
+            if value in (None, ""):
+                return "-"
+            return form.format(max(value, 0))  # a car that rolled back a bit: 0 laps, not -0.0
 
         goal, steps = self.numbers.get("goal"), show("transitions", "{:,}")
         if goal and goal < FOREVER and steps != "-":
@@ -169,8 +190,10 @@ class LocalTraining:
             ("Steps", steps),
             ("Episodes", show("episodes", "{:,}")),
             ("Laps per episode", show("laps", "{:.1f}")),
+            ("Last test", f"{max(self.tests[-1], 0):.1f} laps" if self.tests else "-"),
             ("Best test", show("best", "{:.1f} laps")),
             ("Exploration", show("epsilon", "{:.0%}")),
+            ("Every test so far", ""),  # over the bars
         ]
 
     def set_speed(self, speed: float) -> None:
