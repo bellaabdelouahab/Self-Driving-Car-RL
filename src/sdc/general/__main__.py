@@ -9,6 +9,8 @@ import json
 import time
 from pathlib import Path
 
+import jax
+
 from sdc.general import tasks
 from sdc.general.learner import Learner, LearnerSettings
 
@@ -49,6 +51,7 @@ def main() -> None:
     p.add_argument("--told", action="store_true", help="the car senses its grip and faults")
     p.add_argument("--change", type=json.loads, default={}, help="learner settings, as JSON")
     p.add_argument("--tests", type=int, default=10)
+    p.add_argument("--save", type=Path, help="a folder for the trained players")
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
     for seed in args.seeds:
@@ -74,6 +77,12 @@ def main() -> None:
                 with open(args.out, "a") as f:
                     f.write(json.dumps({**row, "seconds": round(time.time() - began)}) + "\n")
                 print(json.dumps({**row, "tests": tests[-1]}), flush=True)
+                if args.save:
+                    told = "_told" if args.told else ""
+                    learner.save(args.save / f"{Path(name).stem}_{kind}{told}_{seed}.npz")
+                # the next run needs the room this one took on the GPU
+                del learner
+                jax.clear_caches()  # type: ignore[no-untyped-call]
 
 
 if __name__ == "__main__":

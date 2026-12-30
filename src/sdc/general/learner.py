@@ -4,6 +4,7 @@ every task. It can remember, with an LSTM that learns by guessing what it will s
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -300,3 +301,29 @@ class Learner:
             out.append({"steps": done, "reward": float(total), "failed": float(failed)})
         self.carry = c
         return out
+
+    # --- keeping what it learned ---
+
+    def _player(self, c: Carry) -> Carry:
+        """The part of `c` that drives, without the replay and what only learning needs."""
+        return {k: c[k] for k in ("average", "seen", "lstm") if k in c}
+
+    def save(self, path: Path) -> None:
+        values = jax.tree.leaves(self._player(self.carry))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(path, *(np.asarray(v) for v in values))
+
+    def load(self, path: Path) -> None:
+        """Take over a saved player. It must have the same settings and task."""
+        shapes = jax.eval_shape(self.start, jax.random.key(0))
+        wanted, tree = jax.tree.flatten(self._player(shapes))
+        with np.load(path) as data:
+            values = [jnp.asarray(data[f"arr_{i}"]) for i in range(len(data.files))]
+        if [v.shape for v in values] != [w.shape for w in wanted]:
+            raise ValueError(f"{path} was saved with other settings or for another task")
+        self.carry = jax.tree.unflatten(tree, values)
+
+    def test(self, seed: int) -> tuple[float, float]:
+        """Mean reward of a try, and the share that failed."""
+        total, failed = self._test(self.carry, jax.random.key(1_000_000 + seed))
+        return float(total), float(failed)

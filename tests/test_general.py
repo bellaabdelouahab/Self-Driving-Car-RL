@@ -150,3 +150,16 @@ def test_the_critics_find_a_known_value(change) -> None:
     if change.get("unit_weights"):
         size = np.linalg.norm(np.asarray(st.critics[0][0]["kernel"]), axis=0)
         assert size == pytest.approx(np.ones(32), abs=1e-4)
+
+
+def test_a_saved_player_plays_the_same_again(tmp_path) -> None:
+    learner = Learner(tasks.BlindPendulum(8), REMEMBERS)
+    learner.run(400, tests=1)
+    learner.save(tmp_path / "player.npz")
+    again = Learner(tasks.BlindPendulum(8), REMEMBERS)
+    again.load(tmp_path / "player.npz")
+    assert again.test(3) == learner.test(3)
+    with pytest.raises(ValueError, match="other settings"):
+        Learner(tasks.BlindPendulum(8), REMEMBERS.replace(hidden=(8,))).load(
+            tmp_path / "player.npz"
+        )
