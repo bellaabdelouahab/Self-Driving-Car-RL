@@ -1,4 +1,4 @@
-"""Heads-up cards: the watched car (speed, laps, lap times) and a training run's numbers."""
+"""On top of the world: the watched car (speed, laps, lap times) and a training run's numbers."""
 
 from __future__ import annotations
 
@@ -17,24 +17,23 @@ from sdc.app.widgets import (
     FACE,
     FAINT,
     FONT,
-    ON_ACCENT,
     PAD,
     PANEL,
     RADIUS,
     ROW,
-    SMALL,
     TEXT,
     Rect,
     Widget,
     _fit,
-    text_width,
 )
 
 if TYPE_CHECKING:
     from sdc.app.window import Window
 
-BIG = 2.8 * FONT  # the speed
-WIDTH = 236  # points
+WIDTH = 236  # points, of the training card
+BAR_WIDTH = 640
+COLUMNS = (0, 214, 302, 350, 434, 518)  # where each part of the bar starts
+COLUMN = 60  # room the text of one needs
 
 
 def lap_time(seconds: float | None) -> str:
@@ -82,25 +81,45 @@ class LapTimer:
 @dataclass
 class HudInfo:
     role: str  # who's driving, e.g. "AI driver"
-    detail: str  # which car, which replay
+    detail: str  # which one
     speed: float  # m/s
     laps: float  # laps done, as a fraction
     lap: float | None = None  # seconds into this lap; None: not timed
     best: float | None = None
     track: str = ""
-    note: str = ""
     paused: bool = False
 
+    def columns(self) -> list[tuple[str, str]]:
+        """What the bar says, a heading and a value each."""
+        lap = (
+            ("Done", f"{self.laps % 1:.0%}")
+            if self.lap is None
+            else ("This lap", lap_time(self.lap))
+        )
+        return [
+            ("Paused" if self.paused else self.role, shorten(self.detail)),
+            ("Speed", f"{self.speed * 3.6:.0f} km/h"),
+            ("Lap", f"{int(self.laps) + 1}"),
+            lap,
+            ("Best", lap_time(self.best)),
+            ("Track", self.track),
+        ]
 
-class HudCard(Widget):
-    """The watched car, top left: who drives, how fast, which lap."""
+
+def shorten(text: str, longest: int = 26) -> str:
+    return text if len(text) <= longest else text[: longest - 3] + "..."
+
+
+class HudBar(Widget):
+    """The watched car, in a long bar at the top left: who drives, how fast, which lap."""
 
     def __init__(self) -> None:
         super().__init__()
         self.info = HudInfo("", "", 0.0, 0.0)
+        self.room = math.inf  # the widest it may be, in pixels
 
     def measure(self, ui: float) -> tuple[float, float]:
-        return WIDTH * ui, 7.2 * ROW * ui
+        return min(BAR_WIDTH * ui, self.room), 1.9 * ROW * ui
 
     def show(self, info: HudInfo) -> None:
         self.info = info
@@ -110,81 +129,35 @@ class HudCard(Widget):
         radius = RADIUS * 1.6 * self.ui
         self._rect(EDGE, order=-2, radius=radius + self.ui)
         self._rect(PANEL, order=-1, radius=radius)
-        self._rect(ACCENT, order=0, radius=RADIUS * self.ui)  # paused badge
-        self._rect(FACE, order=0)  # lap bar track
-        self._rect(ACCENT, order=1)  # lap bar fill
-        self._label(DIM, bold=True, size=FONT * 0.8)  # role
-        self._label(ON_ACCENT, bold=True, size=FONT * 0.75)  # badge text
-        self._label(TEXT)  # detail
-        self._label(TEXT, bold=True, size=BIG)  # speed
-        self._label(DIM)  # m/s
-        self._label(DIM)  # km/h
-        for _ in range(3):
-            self._label(FAINT, bold=True, size=FONT * 0.75)  # column heads
-            self._label(TEXT, size=FONT * 1.15)  # column values
-        self._label(FAINT, size=SMALL)  # footer
+        self._rect(FACE, order=0)  # how far round the lap
+        self._rect(ACCENT, order=1)
+        for _ in COLUMNS:
+            self._label(FAINT, bold=True, size=FONT * 0.75)
+            self._label(TEXT, bold=True, size=FONT * 1.1)
 
     def refresh(self) -> None:
         if not self.built:
             return
-        edge, face, badge, track, fill, role, badge_text, detail, speed, unit, kmh = self.shapes[
-            :11
-        ]
-        columns = self.shapes[11:17]
-        footer = self.shapes[17]
-        s, r, ui = self.info, self.rect, self.ui
+        edge, face, track, fill = self.shapes[:4]
+        labels = self.shapes[4:]
+        r, ui = self.rect, self.ui
         pad = 1.6 * PAD * ui
-        left, right, top = r.x + pad, r.x + r.w - pad, r.y + r.h - pad
         _fit(edge, r)
         _fit(face, r, inset=max(ui, 1))
-
-        role.text, role.font_size = s.role.upper(), FONT * 0.8 * ui
-        role.position = (left, top - 0.35 * ROW * ui, 0)
-        badge_text.text, badge_text.font_size = "PAUSED", FONT * 0.75 * ui
-        bw = text_width("PAUSED", ui, FONT * 0.75) + PAD * ui
-        badge_box = Rect(right - bw, top - 0.7 * ROW * ui, bw, 0.7 * ROW * ui)
-        _fit(badge, badge_box)
-        badge_text.anchor_x = "center"
-        badge_text.position = (badge_box.x + bw / 2, badge_box.y + badge_box.h / 2, 0)
-        badge.visible = badge_text.visible = s.paused
-
-        detail.text, detail.font_size = s.detail, FONT * ui
-        detail.position = (left, top - 1.15 * ROW * ui, 0)
-
-        y = top - 2.45 * ROW * ui
-        number = f"{s.speed:.1f}"
-        speed.text, speed.font_size = number, BIG * ui
-        speed.anchor_y = "baseline"
-        speed.position = (left, y - 0.45 * ROW * ui, 0)
-        after = left + speed.content_width + 0.6 * PAD * ui
-        unit.text, unit.font_size = "m/s", FONT * ui
-        unit.anchor_y = "baseline"
-        unit.position = (after, y - 0.45 * ROW * ui, 0)
-        kmh.text, kmh.font_size = f"{s.speed * 3.6:.0f} km/h", FONT * ui
-        kmh.anchor_y, kmh.anchor_x = "baseline", "right"
-        kmh.position = (right, y - 0.45 * ROW * ui, 0)
-
-        heads = ("LAP", "THIS LAP", "BEST")
-        lap_no = f"{int(s.laps) + 1}"
-        values = (lap_no, lap_time(s.lap), lap_time(s.best))
-        if s.lap is None:  # not timed: how far round instead
-            values = (lap_no, f"{s.laps % 1:.0%}", "--")
-            heads = ("LAP", "DONE", "BEST")
-        col_w = (right - left) / 3
-        y = top - 3.75 * ROW * ui
-        for k in range(3):
-            head, value = columns[2 * k], columns[2 * k + 1]
-            head.text, head.font_size = heads[k], FONT * 0.75 * ui
-            head.position = (left + k * col_w, round(y), 0)
-            value.text, value.font_size = values[k], FONT * 1.15 * ui
-            value.position = (left + k * col_w, y - 0.75 * ROW * ui, 0)
-
-        bar_y, thick = top - 5.15 * ROW * ui, 3 * ui
-        _fit(track, Rect(left, bar_y, right - left, thick))
-        _fit(fill, Rect(left, bar_y, (right - left) * (s.laps % 1), thick))
-
-        footer.text, footer.font_size = s.note or s.track, SMALL * ui
-        footer.position = (left, r.y + pad + 0.2 * ROW * ui, 0)
+        for k, ((head, value), start) in enumerate(zip(self.info.columns(), COLUMNS, strict=True)):
+            x = r.x + pad + start * ui
+            fits = x + COLUMN * ui < r.x + r.w
+            name, number = labels[2 * k], labels[2 * k + 1]
+            name.visible = number.visible = fits  # a narrow window drops the last ones
+            name.text, name.font_size = head.upper(), FONT * 0.75 * ui
+            name.color = ACCENT if head == "Paused" else FAINT
+            name.position = (x, r.y + 1.35 * ROW * ui, 0)
+            number.text, number.font_size = value, FONT * 1.1 * ui
+            number.position = (x, r.y + 0.75 * ROW * ui, 0)
+        thick = 2.5 * ui
+        line = Rect(r.x + pad, r.y + 0.22 * ROW * ui, r.w - 2 * pad, thick)
+        _fit(track, line)
+        _fit(fill, Rect(line.x, line.y, line.w * (self.info.laps % 1), thick))
 
 
 class StatsCard(Widget):
@@ -239,21 +212,21 @@ class StatsCard(Widget):
 def hud_info(w: Window) -> HudInfo:
     """What the card shows about the watched car."""
     sc, i, dt = w.scene, min(w.focus, w.scene.n - 1), w.env.agent_dt
-    copies = f"solid car, {sc.n - 1} faded copies" if sc.n > 1 else ""
-    track = f"track {w.track_index + 1} of {len(w.tracks)}"
+    copies = f"{sc.n} cars" if sc.n > 1 else ""
+    track = f"{w.track_index + 1} of {len(w.tracks)}"
     now = w.sim_time
     timing: Hashable = ("here", id(w.env), sc.track.spec.id)  # what the lap times are of
     if w.playback is not None:
         p = w.playback
         now, timing = p.t * dt, ("replay", p.run.name, p.transitions, p.track)
         role, detail = "Replay", ", ".join(filter(None, [title(p.run.name), copies]))
-        track = f"a test drive, track {p.track + 1} of {len(p.episodes)}"
+        track = f"test {p.track + 1} of {len(p.episodes)}"
     elif w.training is not None:
         now, timing = 0.0, None
         role, detail = "Learning", copies
-        track = "practising on random tracks"
+        track = "practice"
     elif w.human and i == 0:
-        role, detail = "You", "car 1, arrows and Space"
+        role, detail = "You", "arrows and Space"
     elif w.agent is not None:
         role, detail = "AI driver", ", ".join(filter(None, [title(w.driver_name), copies]))
     else:
@@ -267,6 +240,5 @@ def hud_info(w: Window) -> HudInfo:
         w.lap_timer.current(i, now) if timing else None,
         w.lap_timer.best_lap(i) if timing else None,
         track,
-        "",
         w.paused,
     )

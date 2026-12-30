@@ -24,7 +24,7 @@ from pyglet.math import Mat4
 from sdc.app.camera import Camera
 from sdc.app.clicks import CameraControls, InputRouter, Shortcuts
 from sdc.app.draw_tool import DrawTool
-from sdc.app.hud import HudCard, LapTimer, StatsCard, hud_info
+from sdc.app.hud import HudBar, LapTimer, StatsCard, hud_info
 from sdc.app.keyboard import Keys, Presses, Steering, gas_room, gentle, steering_room
 from sdc.app.live_training import STOP_WAIT, LocalTraining
 from sdc.app.loading import DriverLoader
@@ -120,7 +120,7 @@ class Window(pyglet.window.Window):
         self.draw_tool = DrawTool(self)
         self.menu = BottomMenu(all_tabs(self), controls(self))
         self.menu.pinned = lambda: self.draw_tool.active  # the track tools stay while drawing
-        self.hud = HudCard()
+        self.hud = HudBar()
         self.train_card = StatsCard("Training", 5)
         self.ui_batch = pyglet.graphics.Batch()
         self.top_batch = pyglet.graphics.Batch()  # the welcome screen, over everything
@@ -434,6 +434,7 @@ class Window(pyglet.window.Window):
         )
         self.training.pause(self.paused)
         self.train_status = ""
+        self._layout_ui()  # the bar at the top makes room for the card
         self.train_card.build(self.ui_batch, None)
 
     def _practice_tracks(self, folder: Path) -> dict[str, Any] | None:
@@ -469,6 +470,7 @@ class Window(pyglet.window.Window):
         self.training = None
         self.train_status = training.ended
         self.train_card.delete()
+        self._layout_ui()
         self._show(Scene.from_env(self.env, np.zeros(self.env.n)))
         if (training.folder / "best.keras").exists():  # let the new driver show what it can do
             self.pick_driver(read_run(training.folder))
@@ -663,6 +665,8 @@ class Window(pyglet.window.Window):
     def _layout_ui(self, rebuild: bool = False) -> None:
         ui, margin = self.ui_scale, PAD * self.ui_scale
         # cards along the top: the bottom belongs to the menu and its panels
+        other = self.train_card.measure(ui)[0] + margin if self.training is not None else 0.0
+        self.hud.room = self.width - 2 * margin - other
         for card, right in ((self.hud, False), (self.train_card, True)):
             w, h = card.measure(ui)
             x = self.width - w - margin if right else margin

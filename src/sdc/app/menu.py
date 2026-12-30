@@ -116,7 +116,7 @@ class BottomMenu:
         self.updated = time.perf_counter()
         self.size, self.ui = (0.0, 0.0), 1.0
         self.pixel_ratio = 1.0  # framebuffer pixels per window pixel, for clipping panels
-        self.keep_clear: Rect | None = None  # e.g. the HUD: a tall panel moves aside for it
+        self.keep_clear: Rect | None = None  # the bar at the top: panels stay under it
         # while this says so the open panel stays: clicks outside it and Esc go to the world,
         # e.g. the track tools while drawing
         self.pinned: Callable[[], bool] = lambda: False
@@ -181,14 +181,12 @@ class BottomMenu:
             return
         w, h = panel.measure(ui)
         w = min(max(w, PANEL_MIN_WIDTH * ui), width - 2 * PAD * ui)
-        h = min(h, height - bar_h - 2 * GAP * ui)
+        top = self.keep_clear.y if self.keep_clear is not None else height
+        h = min(h, top - bar_h - 2 * GAP * ui)
         panel.pixel_ratio = self.pixel_ratio
         tab = self.buttons[self.open or 0].rect
         x = min(max(tab.x, PAD * ui), width - w - PAD * ui)
         y = bar_h + GAP * ui
-        clear = self.keep_clear
-        if clear is not None and y + h > clear.y and x < clear.x + clear.w and clear.x < x + w:
-            x = max(x, min(clear.x + clear.w + GAP * ui, width - w - PAD * ui))
         if self.pinned():  # out of the way of whatever it's pinned for, in the top right
             x, y = width - w - PAD * ui, height - h - PAD * ui
         panel.place(x, y, w, h, ui)

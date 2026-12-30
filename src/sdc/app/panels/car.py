@@ -37,7 +37,9 @@ def car_tab(w: Window) -> Tab:
     brakes = Slider("Brakes", 0.1, 1.5, t.brakes, setter("brakes"), "{:.0%}", 0.05)
     power = Slider("Motor power", 0.5, 1.5, t.power, setter("power"), "{:.0%}", 0.05)
     pull = Choice(
-        ["Left", "Straight", "Right"], PULLS.index(t.pull), lambda i: setter("pull")(PULLS[i])
+        ["To the left", "No fault", "To the right"],
+        PULLS.index(t.pull),
+        lambda i: setter("pull")(PULLS[i]),
     )
     drift = Toggle("Tyres can slide", w.env.settings.drift, w.set_drift)
     hint = note(46)
@@ -68,7 +70,7 @@ def car_tab(w: Window) -> Tab:
         grip,
         brakes,
         power,
-        Label("Steering pulls to the", DIM),
+        Label("Steering fault: it drifts to one side by itself", DIM),
         pull,
         drift,
         hint,

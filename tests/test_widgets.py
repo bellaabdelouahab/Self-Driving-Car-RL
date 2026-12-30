@@ -177,14 +177,14 @@ def test_menu_tabs_on_the_right_and_show_by_name():
     assert menu.open == 2
 
 
-def test_tall_panel_moves_aside_for_what_must_stay_clear():
+def test_a_tall_panel_stays_under_the_bar_at_the_top():
     body = Column(*(Button(str(i)) for i in range(16)))
     menu = BottomMenu([Tab("A", body)])
-    menu.keep_clear = Rect(0, 400, 250, 200)
+    menu.keep_clear = Rect(0, 550, 640, 50)
     menu.layout(1000, 600, 1.0)
     menu.toggle(0)
     r = menu.panel.rect
-    assert r.x >= 250 and r.x + r.w <= 1000
+    assert r.y + r.h < 550 and r.x + r.w <= 1000
 
 
 def test_choice_reports_picks_but_not_syncs():
