@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from sdc.app.layout import Column
 from sdc.app.menu import Tab
-from sdc.app.panels.common import note, sync
+from sdc.app.panels.common import follow_speed, note, speed_slider, sync
 from sdc.app.widgets import DIM, Button, Choice, Label, Slider, Toggle
 from sdc.drivers.memory import GUESSES
 from sdc.simulator.car_condition import Tuning
@@ -33,6 +33,7 @@ def car_tab(w: Window) -> Tab:
 
     t = w.tuning
     grip = Slider("Tyre grip", 0.4, 1.5, t.grip, setter("grip"), "{:.0%}", 0.05)
+    top = speed_slider(w)
     brakes = Slider("Brakes", 0.1, 1.5, t.brakes, setter("brakes"), "{:.0%}", 0.05)
     power = Slider("Motor power", 0.5, 1.5, t.power, setter("power"), "{:.0%}", 0.05)
     pull = Choice(
@@ -47,11 +48,12 @@ def car_tab(w: Window) -> Tab:
             if slider.value != value:
                 slider.value = value
                 slider.refresh()
+        follow_speed(top, w)
         pull.set(PULLS.index(now.pull))
         sync(drift, w.env.settings.drift)
         felt = felt_grip(w)
         if w.training is not None:
-            hint.text = "changes the cars here, not the ones training"
+            hint.text = "only the top speed reaches the ones training"
         elif felt is not None:
             hint.text = f"the driver isn't told: it feels {felt:.0%} grip"
         elif not w.env.settings.drift and w.tuning.grip != 1:
@@ -62,6 +64,7 @@ def car_tab(w: Window) -> Tab:
             hint.text = "the car as built"
 
     body = Column(
+        top,
         grip,
         brakes,
         power,

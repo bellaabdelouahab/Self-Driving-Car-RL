@@ -28,6 +28,7 @@ class Tuning:
     grip: float = 1.0  # tyre friction (drift physics only: the grip model can't slide)
     power: float = 1.0  # motor
     brakes: float = 1.0
+    top_speed: float = 1.0  # above 1 the motor and brakes grow with it, and air drag shrinks
     pull: float = 0.0  # steering off-centre, -1 to 1, as if the wheels were misaligned
 
 
@@ -46,6 +47,8 @@ class CarCondition:
     def __init__(self, params: CarParams, settings: EnvSettings, frame_size: int) -> None:
         self.s = settings
         self.tuning = Tuning()  # kept when cars start over
+        self.looked_after: np.ndarray = np.zeros(settings.cars, dtype=bool)  # see look_after
+        self.good_grip = 1.0
         self.grip_numbers = grip_params(params)
         self.drift_numbers = drift_params(params, settings.blend_speed)
         self.frame_size = frame_size
@@ -74,8 +77,20 @@ class CarCondition:
             self._randomise(mask, rng)
         if self.s.disturbances.active:
             self._draw_faults(mask, rng)
-        if self.s.randomise.active or self.tuning != Tuning():
+        cared = mask & self.looked_after
+        self.factors[cared] = (1.0, self.good_grip, 1.0, 1.0)
+        self.fault_at[cared] = NEVER
+        if self.s.randomise.active or self.tuning != Tuning() or cared.any():
             self._set_physics(mask)
+
+    def look_after(self, car: int, on: bool, grip: float, rng: np.random.Generator) -> None:
+        """Give one car good tyres (`grip` times its own) and no faults, now and in every later
+        drive; slippery patches don't bother it either. Off: it gets what the others get."""
+        self.looked_after[car], self.good_grip = on, grip
+        this = np.arange(self.s.cars) == car
+        self.factors[this] = 1.0
+        self.new_drive(this, rng)
+        self._set_physics(this)
 
     def tune(self, tuning: Tuning) -> None:
         self.tuning = tuning
@@ -86,10 +101,13 @@ class CarCondition:
         t, k = self.tuning, int(mask.sum())
         mass, grip, power, steer_speed = self.factors[mask].T
 
+        faster = max(t.top_speed, 1.0)
         numbers = np.tile(self.grip_numbers, (k, 1))
+        numbers[:, GRIP["max_speed"]] *= t.top_speed
+        numbers[:, GRIP["drag"]] /= faster
         numbers[:, GRIP["max_steer_rate"]] *= steer_speed
-        numbers[:, GRIP["max_accel"]] *= power * t.power
-        numbers[:, GRIP["max_brake"]] *= power * t.brakes
+        numbers[:, GRIP["max_accel"]] *= power * t.power * faster
+        numbers[:, GRIP["max_brake"]] *= power * t.brakes * faster
         self.grip_physics[mask] = numbers
 
         numbers = np.tile(self.drift_numbers, (k, 1))
@@ -97,8 +115,10 @@ class CarCondition:
         numbers[:, DRIFT["yaw_inertia"]] *= mass
         numbers[:, DRIFT["mu"]] *= grip * t.grip
         numbers[:, DRIFT["max_steer_rate"]] *= steer_speed
-        numbers[:, DRIFT["max_accel"]] *= power * t.power
-        numbers[:, DRIFT["max_brake"]] *= power * t.brakes
+        numbers[:, DRIFT["max_speed"]] *= t.top_speed
+        numbers[:, DRIFT["drag"]] /= faster
+        numbers[:, DRIFT["max_accel"]] *= power * t.power * faster
+        numbers[:, DRIFT["max_brake"]] *= power * t.brakes * faster
         self.drift_physics[mask] = numbers
 
     def _randomise(self, mask: np.ndarray, rng: np.random.Generator) -> None:

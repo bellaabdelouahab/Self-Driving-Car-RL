@@ -32,7 +32,7 @@ def test_driving_with_keys_moves_and_turns_the_car():
 def test_steering_turns_gradually_and_centres():
     from sdc.app.keyboard import Steering
 
-    s = Steering(sensitivity=0.5, speed=2.0)
+    s = Steering(sensitivity=0.5, speed=2.0, build_up=0.01)
     left = Keys(left=True)
     assert s.controls(left, 0.1)[0] == pytest.approx(
         0.1
@@ -77,3 +77,27 @@ def test_the_arrows_steer_less_at_speed_and_more_into_a_slide():
     left, right = steering_room(4.0, 2.0, p)  # sliding to its left
     assert left > right
     assert gas_room(4.0, 2.0, p) < gas_room(4.0, 0.0, p)  # so that a held key can't spin it
+
+
+def test_an_easy_car_steers_gently_but_still_catches_a_slide():
+    from sdc.app.keyboard import gentle, steering_room
+
+    p = Car.builtin("drifter").params()
+    room = steering_room(3.0, 0.0, p)
+    easy = gentle(room, 3.0, 0.0, p)
+    assert easy[0] == easy[1] < 0.8 * room[0]
+    left, right = gentle(steering_room(3.0, 1.0, p), 3.0, 1.0, p)  # sliding to its left
+    assert left > right == pytest.approx(easy[1], rel=0.1)
+
+
+def test_a_tap_is_a_nudge_and_the_other_arrow_brings_the_wheel_back():
+    from sdc.app.keyboard import Steering
+
+    tap, held = Steering(), Steering()
+    tap.controls(Keys(left=1), 0.05)
+    for _ in range(10):
+        held.controls(Keys(left=1), 0.05)
+    assert 0 < tap.angle < 0.05 and held.angle > 0.8
+    for _ in range(4):
+        held.controls(Keys(right=1), 0.05)
+    assert held.angle <= 0

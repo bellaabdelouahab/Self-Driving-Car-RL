@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from sdc.app.driver_card import title
 from sdc.app.layout import Column
 from sdc.app.menu import Tab
-from sdc.app.panels.common import note
+from sdc.app.panels.common import note, starts
 from sdc.app.widgets import DIM, Choice, Label, Toggle
 
 if TYPE_CHECKING:
@@ -39,6 +39,8 @@ def watch_tab(w: Window) -> Tab:
         who,
         Label("Copies on the track (they can't hit each other)", DIM),
         cars,
+        Label("Where they start", DIM),
+        starts(w.together, w.set_together),
         sensors,
     )
     return Tab(

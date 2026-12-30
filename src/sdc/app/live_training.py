@@ -32,6 +32,7 @@ def _work(
     overrides: dict[str, Any],
     messages: Any,
     speed: Any,
+    top_speed: Any,
     paused: Any,
     stopping: Any,
 ) -> None:
@@ -54,7 +55,9 @@ def _work(
         if env:
             base = base.replace(env=base.env.replace(**env))
         trainer = Trainer(Path(folder), base.replace(**overrides) if overrides else base)
-        trainer.run(stop=stopping.is_set, report=report, pace=pace)
+        trainer.run(
+            stop=stopping.is_set, report=report, pace=pace, top_speed=lambda: top_speed.value
+        )
     except Exception as e:
         report("error", {"message": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()})
 
@@ -66,6 +69,7 @@ class LocalTraining:
         settings: TrainSettings | None = None,
         speed: float = 1.0,
         overrides: dict[str, Any] | None = None,
+        top_speed: float = 1.0,
     ) -> None:
         """`overrides` change fields of the settings in the child, so the window never has to
         import the trainer (and TensorFlow) just to build them."""
@@ -73,6 +77,7 @@ class LocalTraining:
         ctx = mp.get_context("spawn")  # a clean interpreter: no window, no GL in the child
         self.messages: Any = ctx.Queue(maxsize=512)
         self.speed: Any = ctx.Value("d", speed)
+        self.top_speed: Any = ctx.Value("d", top_speed)  # of the car, times its own
         self.paused: Any = ctx.Event()
         self.stopping: Any = ctx.Event()
         args = (
@@ -81,6 +86,7 @@ class LocalTraining:
             overrides or {},
             self.messages,
             self.speed,
+            self.top_speed,
             self.paused,
             self.stopping,
         )
@@ -150,6 +156,9 @@ class LocalTraining:
 
     def set_speed(self, speed: float) -> None:
         self.speed.value = speed
+
+    def set_top_speed(self, factor: float) -> None:
+        self.top_speed.value = factor
 
     def pause(self, on: bool) -> None:
         if on:

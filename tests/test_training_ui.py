@@ -52,7 +52,7 @@ def test_scene_beams_start_on_the_car_and_reach_the_scan():
     assert np.hypot(origin[0] - scene.x[1], origin[1] - scene.y[1]) == pytest.approx(
         abs(env.senses.lidar.mount[0])
     )
-    assert np.linalg.norm(ends - origin, axis=1) == pytest.approx(env.senses.scan[1])
+    assert np.linalg.norm(ends - origin, axis=1) == pytest.approx(env.exact_scan()[1])
     scene.update(
         {k: np.zeros(5) for k in ("x", "y", "yaw", "vx", "laps")} | {"scan": np.ones((5, 32))}
     )
@@ -165,3 +165,29 @@ def test_a_sliding_car_leaves_marks_and_a_gripping_one_does_not():
     assert sum(m.opacity > 0 for m in marks.marks) == 20  # two wheels, ten steps
     marks.follow(50.0, 0.0, 0.0, 1.0, p)  # it started again elsewhere: no line across the map
     assert sum(m.opacity > 0 for m in marks.marks) == 20
+
+
+def test_practice_moves_on_once_the_driver_can_lap_the_track(tmp_path):
+    settings = tiny_run(transitions=10**6).replace(new_track="lap", train_tracks=3)
+    trainer = Trainer(tmp_path / "run", settings)
+    seen = []
+
+    def report(kind, data):
+        if kind == "track":
+            seen.append(data["spec"].id)
+        if kind == "log" and len(seen) < 2:
+            trainer.progress.last_laps.extend([1.5] * 20)  # as if it drove well
+
+    trainer.run(stop=lambda: len(seen) >= 2 or trainer.transitions > 3000, report=report)
+    assert len(seen) == 2 and seen[0] != seen[1]
+
+
+def test_the_beams_on_screen_hold_still_while_the_car_does():
+    env = BatchedEnv(Car.builtin(), TrackPool(1, seed=2).tracks[0], EnvSettings(cars=2), seed=0)
+    env.reset()
+    before = Scene.from_env(env, np.zeros(2)).scan
+    sensed = env.senses.scan.copy()
+    for _ in range(4):
+        env.step(np.zeros((2, 3)))
+    assert Scene.from_env(env, np.zeros(2)).scan == pytest.approx(before)
+    assert np.abs(env.senses.scan - sensed).max() > 0.01  # the driver's reading is never exact

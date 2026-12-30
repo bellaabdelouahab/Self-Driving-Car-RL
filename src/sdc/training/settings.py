@@ -86,6 +86,8 @@ class TrainSettings(Settings):
     # saved tracks (names in the tracks folder, or paths) trained on with the generated ones;
     # with train_tracks 0, only these
     track_files: tuple[str, ...] = ()
+    # when practice moves to another track: after every exam, or once the driver can lap this one
+    new_track: Literal["exam", "lap"] = "exam"
     # ddqn: 30 discrete actions; sac: continuous controls, the main driver
     algorithm: Literal["ddqn", "sac"] = "ddqn"
     # set: train on the GPU, SAC only (pip install sdc[jax])
@@ -110,6 +112,8 @@ class TrainSettings(Settings):
             raise SettingsError("eval_seconds must be positive")
         if self.train_tracks < 0 or self.train_tracks + len(self.track_files) < 1:
             raise SettingsError("need at least one training track")
+        if self.new_track == "lap" and self.jax is not None:
+            raise SettingsError("the GPU trainer drives all its tracks at once: no new_track")
         if min(self.eval_every, self.checkpoint_every, self.log_every) < 1:
             raise SettingsError("intervals must be positive")
         self.env.rewards.check_discount(self.learner.gamma)
@@ -125,7 +129,9 @@ class TrainSettings(Settings):
 
     @property
     def exam_env(self) -> EnvSettings:
-        """The world of the exams: the training one, with `eval_seconds` long drives."""
+        """The world of the exams: the training one, with `eval_seconds` long drives that start
+        anywhere on the track, also when practice always starts from one place."""
+        env = self.env.replace(random_start=True, both_directions=True)
         if self.eval_seconds is None:
-            return self.env
-        return self.env.replace(episode_seconds=self.eval_seconds)
+            return env
+        return env.replace(episode_seconds=self.eval_seconds)

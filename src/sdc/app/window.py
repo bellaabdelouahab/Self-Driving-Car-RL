@@ -12,6 +12,7 @@ Drawing is in world_view.py, the menus are in panels/, keys and mouse in clicks.
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,7 +25,7 @@ from sdc.app.camera import Camera
 from sdc.app.clicks import CameraControls, InputRouter, Shortcuts
 from sdc.app.draw_tool import DrawTool
 from sdc.app.hud import HudCard, LapTimer, StatsCard, hud_info
-from sdc.app.keyboard import Keys, Presses, Steering, gas_room, steering_room
+from sdc.app.keyboard import Keys, Presses, Steering, gas_room, gentle, steering_room
 from sdc.app.live_training import STOP_WAIT, LocalTraining
 from sdc.app.loading import DriverLoader
 from sdc.app.menu import BottomMenu
@@ -56,6 +57,7 @@ if TYPE_CHECKING:  # TensorFlow takes seconds to load; driving and drawing don't
 FOLLOW_ZOOM = 4.0  # zoom used when following starts from further out
 CHASE_VIEW = 15.0  # metres of track the window's height shows when the chase view starts
 NO_LIMIT = 1e6  # seconds
+GOOD_TYRES = 1.1  # friction of the tyres on the car you drive
 MAX_STEP_TIME = 0.012  # seconds of stepping per tick at "max" speed, so the window stays smooth
 
 # what the Track panel can put on the road
@@ -88,11 +90,16 @@ class Window(pyglet.window.Window):
         self.speed = 1  # steps per tick, or times real time in training; 0 = flat out
         self.paused = False
         self.focus = 0  # the car we watch
+        self.together = True  # the cars here start from one place, not spread over the track
         self.ui_setting = 1.0
         # training a new driver
         self.train_settings = train_settings
         self.goal: RewardWeights = GOALS["Race"][0]
-        self.train_tracks_mode = 0  # see set_train_tracks
+        self.train_tracks = "Random"  # see _practice_tracks
+        self.new_track = "exam"  # when practice moves to another one, see TrainSettings
+        self.train_together = False
+        self.train_cars = train_settings.env.cars if train_settings else 16
+        self.train_shown: int | None = None  # how many of those to draw; None: all
         self.training: LocalTraining | None = None
         # other places cars can come from
         self.playback: Playback | None = None
@@ -213,6 +220,24 @@ class Window(pyglet.window.Window):
     def set_tuning(self, tuning: Tuning) -> None:
         self.tuning = tuning
         self.env.tune(tuning)
+        if self.training is not None:
+            self.training.set_top_speed(tuning.top_speed)
+
+    @property
+    def top_speed(self) -> float:
+        """What the motor can do, km/h."""
+        return self.tuning.top_speed * self.env.params.max_speed * 3.6
+
+    def set_top_speed(self, kmh: float) -> None:
+        """For every car, the ones training too."""
+        factor = kmh / 3.6 / self.env.params.max_speed
+        self.set_tuning(replace(self.tuning, top_speed=factor))
+
+    def set_your_top_speed(self, kmh: float) -> None:
+        """For you alone, but the car has to be able to."""
+        self.steering.top_speed = kmh / 3.6
+        if kmh > self.top_speed:
+            self.set_top_speed(kmh)
 
     def set_drift(self, on: bool) -> None:
         """Tyres that slide, and a handbrake that locks the rear."""
@@ -223,6 +248,12 @@ class Window(pyglet.window.Window):
         """How many copies share the track here. Training uses its own number."""
         if self.training is None and n != self.env.n:
             self._rebuild_env(cars=n)
+
+    def set_together(self, on: bool) -> None:
+        self.together = on
+        if self.training is None:
+            self.stop_playback()
+            self._start_here()
 
     # --- the track ---
 
@@ -320,6 +351,18 @@ class Window(pyglet.window.Window):
             self.env.settings = self.env.settings.replace(stall_seconds=NO_LIMIT)
         else:
             self.set_recording(False)
+        self._prepare_your_car()
+
+    def set_good_car(self, on: bool) -> None:
+        self.steering.good_car = on
+        self._prepare_your_car()
+
+    def _prepare_your_car(self) -> None:
+        """Good tyres and no faults for the car you drive, unless you want the AI's."""
+        easy = self.human and self.steering.good_car
+        condition = self.env.condition
+        if easy or condition.looked_after[0]:
+            condition.look_after(0, easy, max(GOOD_TYRES / self.env.params.mu, 1.0), self.env.rng)
 
     def set_recording(self, on: bool) -> None:
         """Record your drive; turning it off saves it to the demos folder."""
@@ -360,10 +403,6 @@ class Window(pyglet.window.Window):
 
     # --- training ---
 
-    def set_train_tracks(self, mode: int) -> None:
-        """0: random tracks, 1: those plus your saved ones, 2: only your saved ones."""
-        self.train_tracks_mode = mode
-
     def toggle_training(self) -> None:
         """Start, stop, or if it's already stopping: stop without waiting for it to save."""
         if self.training is None:
@@ -376,25 +415,40 @@ class Window(pyglet.window.Window):
             self.training.ended = f"{name}: stopped without saving the last minutes"
 
     def _start_training(self) -> None:
-        goal: dict[str, Any] = {"rewards": self.goal}
+        goal: dict[str, Any] = {"rewards": self.goal, "cars": self.train_cars}
         if self.goal.drift:
             goal["drift"] = True
+        if self.train_together:
+            goal |= {"random_start": False, "both_directions": False}
         changes: dict[str, Any] = {"env": goal}
-        if self.train_tracks_mode:
-            names = [p.name.removesuffix(".track.json") for p in saved_track_files()]
-            if not names:
-                self.train_status = "no saved tracks yet: draw one in Track"
-                return
-            changes["track_files"] = tuple(names)
-            if self.train_tracks_mode == 2:
-                changes["train_tracks"] = 0
+        folder = runs_dir() / time.strftime("trained-%Y%m%d-%H%M%S")
+        tracks = self._practice_tracks(folder)
+        if tracks is None:
+            self.train_status = "no saved tracks yet: draw one in Track"
+            return
+        changes |= tracks
         self.set_human(False)
         self.stop_playback()
-        folder = runs_dir() / time.strftime("trained-%Y%m%d-%H%M")
-        self.training = LocalTraining(folder, self.train_settings, self.speed, changes)
+        self.training = LocalTraining(
+            folder, self.train_settings, self.speed, changes, self.tuning.top_speed
+        )
         self.training.pause(self.paused)
         self.train_status = ""
         self.train_card.build(self.ui_batch, None)
+
+    def _practice_tracks(self, folder: Path) -> dict[str, Any] | None:
+        """The settings for the tracks picked in Train; None if there are none of yours."""
+        if self.train_tracks == "Random":
+            return {"new_track": self.new_track}
+        if self.train_tracks == "This one":
+            path = ensure_dir(folder) / "practice.track.json"
+            self.tracks[self.track_index].spec.save(path)
+            return {"train_tracks": 0, "track_files": (str(path),)}
+        names = tuple(p.name.removesuffix(".track.json") for p in saved_track_files())
+        if not names:
+            return None
+        changes: dict[str, Any] = {"track_files": names, "new_track": self.new_track}
+        return changes | ({"train_tracks": 0} if self.train_tracks == "Mine" else {})
 
     def _follow_training(self) -> None:
         assert self.training is not None
@@ -406,7 +460,8 @@ class Window(pyglet.window.Window):
                 self._show_track()
                 self.fit()
             elif kind == "frame":
-                self.scene.update(data)
+                cars = ("x", "y", "yaw", "vx", "scan", "laps")
+                self.scene.update({name: data[name][: self.train_shown] for name in cars})
         if not self.training.alive:
             self._end_training(self.training)
 
@@ -431,7 +486,13 @@ class Window(pyglet.window.Window):
         """Put this window's cars at the start of the picked track."""
         self._forget()
         # training cuts a drive off after a minute; here the car just keeps going
-        self.env.settings = self.env.settings.replace(episode_seconds=NO_LIMIT)
+        self.env.settings = self.env.settings.replace(
+            episode_seconds=NO_LIMIT,
+            random_start=not self.together,
+            both_directions=not self.together,
+        )
+        self.env.side_by_side = True  # or cars starting together would look like one
+        self._prepare_your_car()
         self.obs = self.env.reset(track=self.tracks[self.track_index])
         self.env.tune(self.tuning)
         self._show(Scene.from_env(self.env, np.zeros(self.env.n)))
@@ -457,7 +518,16 @@ class Window(pyglet.window.Window):
         if self.human:
             st = env.state
             vx, vy = float(st.vx[0]), float(st.vy[0])
-            room, gas = steering_room(vx, vy, env.params), gas_room(vx, vy, env.params)
+            grip = env.condition.good_grip if env.condition.looked_after[0] else 1.0
+            faster = self.tuning.top_speed
+            p = replace(
+                env.params,
+                mu=env.params.mu * grip * self.tuning.grip,
+                max_speed=env.params.max_speed * faster,
+                max_accel=env.params.max_accel * max(faster, 1.0) * self.tuning.power,
+            )
+            room = gentle(steering_room(vx, vy, p), vx, vy, p)
+            gas = min(gas_room(vx, vy, p), max(self.steering.top_speed - vx + 0.1, 0.0))
             pressed = self.presses.take(self._pressed())
             actions[0] = self.steering.controls(pressed, env.agent_dt, room, gas)
         out = env.step(actions)

@@ -141,6 +141,33 @@ class Collapsible(Widget):
             self.body.place(x, y, w, h - hh - GAP * ui, ui)
 
 
+class Shown(Widget):
+    """Something that is only there while it's of use, like the sliders of a custom goal."""
+
+    def __init__(self, body: Widget, on: bool, on_change: Callable[[], None]) -> None:
+        super().__init__()
+        self.body, self.on, self.on_change = body, on, on_change
+
+    def show(self, on: bool) -> None:
+        if on == self.on:
+            return
+        if self.on:
+            self.body.delete()  # it leaves the tree, so nothing else would delete it
+        self.on = on
+        self.on_change()  # the panel has to be laid out again
+
+    def children(self) -> Sequence[Widget]:
+        return (self.body,) if self.on else ()
+
+    def measure(self, ui: float) -> tuple[float, float]:
+        return self.body.measure(ui) if self.on else (0.0, 0.0)
+
+    def place(self, x: float, y: float, w: float, h: float, ui: float) -> None:
+        super().place(x, y, w, h, ui)
+        if self.on:
+            self.body.place(x, y, w, h, ui)
+
+
 class Panel(Widget):
     """A titled, rounded box around one child, with a close button when given `on_close`.
 

@@ -10,6 +10,7 @@ import numpy as np
 from sdc.drivers.base import Agent
 from sdc.simulator import rewards
 from sdc.simulator.car import Car
+from sdc.simulator.car_condition import Tuning
 from sdc.simulator.env import BatchedEnv, End
 from sdc.simulator.safety_brake import SafetySettings, guard
 from sdc.simulator.settings import EnvSettings
@@ -51,10 +52,12 @@ def evaluate(
     stop: Callable[[], bool] = lambda: False,
     recorder: EvalRecorder | None = None,
     safety: SafetySettings | None = None,
+    tuning: Tuning | None = None,
 ) -> EvalResult | None:
     """One drive per car on every track, same starts every time. None if `stop()` turned true
     before it finished."""
     env = BatchedEnv(car, tracks[0], settings.replace(cars=cars), seed=seed)
+    env.tune(tuning or Tuning())
     drives: list[tuple[float, ...]] = []  # one row per drive, in the order of EvalResult
     for k, track in enumerate(tracks):
         rows = drive_once(agent, env, track, seed + k, stop, recorder, safety)

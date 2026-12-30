@@ -28,7 +28,6 @@ from sdc.app.props import (
 from sdc.app.scene import Scene
 from sdc.app.themes import Baked, Theme, bake
 from sdc.app.tyre_marks import TyreMarks
-from sdc.app.widgets import ACCENT
 from sdc.simulator.car import Car
 from sdc.simulator.env import BatchedEnv
 from sdc.simulator.geometry import Array
@@ -96,10 +95,8 @@ class WorldView:
         self.cars: list[pyglet.sprite.Sprite] = []
         self.beams: list[shapes.Line] = []
         self.hits: list[shapes.Circle] = []
-        # a ring under the watched car, shown when other cars share the track
-        self.ring_batch = pyglet.graphics.Batch()
-        self.ring = shapes.Arc(0, 0, 10, thickness=3, color=ACCENT[:3], batch=self.ring_batch)
-        self.ring.opacity = 200
+        # the watched car is drawn over the others
+        self.behind, self.in_front = pyglet.graphics.Group(0), pyglet.graphics.Group(1)
         self.use_car(car)
 
     def use_car(self, car: Car) -> None:
@@ -166,7 +163,6 @@ class WorldView:
         self._match_cars(scene)
         self._place_beams(scene, focus, camera)
         self._place_cars(scene, focus, camera)
-        self.ring_batch.draw()
         self.car_batch.draw()
 
     # --- obstacles ---
@@ -273,11 +269,11 @@ class WorldView:
             )
             # the others are copies of the same driver, faded so the watched one stands out
             watched = k == focus
+            group = self.in_front if watched else self.behind
+            if sprite.group is not group:
+                sprite.group = group
             sprite.opacity = 255 if watched else 85
             sprite.color = (255, 255, 255) if watched else (150, 165, 190)
-        self.ring.visible = scene.n > 1
-        self.ring.position = (float(screen[focus, 0]), float(screen[focus, 1]))
-        self.ring.radius = float(0.75 * p.length * camera.scale + 4)
 
 
 def metres_to_pixels(camera: Camera, width: int, height: int) -> Mat4:

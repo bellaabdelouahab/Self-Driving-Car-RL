@@ -6,7 +6,15 @@ import pytest
 
 from sdc.settings import SettingsError
 from sdc.simulator.car import Car
-from sdc.simulator.car_condition import BRAKE_FAILURE, HIDDEN, NEVER, PULL, SENSITIVITY, onset_steps
+from sdc.simulator.car_condition import (
+    BRAKE_FAILURE,
+    HIDDEN,
+    NEVER,
+    PULL,
+    SENSITIVITY,
+    Tuning,
+    onset_steps,
+)
 from sdc.simulator.env import BatchedEnv
 from sdc.simulator.lidar import LidarSettings
 from sdc.simulator.settings import DisturbanceSettings, EnvSettings
@@ -202,3 +210,45 @@ def test_tuning_the_car_while_it_drives(car, straight):
     assert run_for(pulled, 40).y[0] > 0.05  # drifts to the left with the wheel held straight
     weak.reset()
     assert weak.condition.tuning == Tuning(power=0.5)  # it stays through a restart
+
+
+def test_a_car_that_is_looked_after_stays_healthy_drive_after_drive():
+    from sdc.simulator.car_condition import NEVER
+    from sdc.simulator.random_tracks import TrackPool
+    from sdc.simulator.settings import RandomiseSettings
+
+    settings = EnvSettings(
+        cars=3,
+        drift=True,
+        randomise=RandomiseSettings(grip=(0.5, 0.8)),
+        disturbances=DisturbanceSettings(pull=1.0, brake_failure=1.0),
+    )
+    env = BatchedEnv(Car.builtin(), TrackPool(1, seed=1).tracks[0], settings, seed=0)
+    env.condition.look_after(0, True, 1.1, env.rng)
+    for _ in range(2):
+        env.reset()
+        assert env.condition.factors[0].tolist() == [1.0, 1.1, 1.0, 1.0]
+        assert (env.condition.fault_at[0] == NEVER).all()
+        assert (env.condition.factors[1:, 1] < 0.81).all()
+        assert (env.condition.fault_at[1:, 0] < NEVER).all()
+    env.condition.look_after(0, False, 1.1, env.rng)
+    assert env.condition.factors[0, 1] < 0.81
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_the_top_speed_can_be_raised_to_200_km_h(drift):
+    pts = [(0.0, 0.0), (1500.0, 0.0)]
+    road = Track(
+        TrackSpec(id="long", centerline=pts, width=[8.0] * 2, closed=False, resolution=0.2)
+    )
+    settings = EnvSettings(cars=1, drift=drift, episode_seconds=100, both_directions=False)
+    env = BatchedEnv(Car.builtin(), road, settings)
+    env.reset()
+    env.tune(Tuning(top_speed=200 / 3.6 / env.params.max_speed))
+    fastest = 0.0
+    for _ in range(400):
+        out = env.step(np.array([[0.0, 1.0, 0.0]]))
+        fastest = max(fastest, float(env.state.vx[0]))
+        if out.terminated[0]:
+            break
+    assert 190 < fastest * 3.6 < 201

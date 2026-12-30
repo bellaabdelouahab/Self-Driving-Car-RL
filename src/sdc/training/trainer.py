@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from sdc.drivers.ddqn import DDQN
 from sdc.drivers.sac import SAC
 from sdc.settings import SettingsError
 from sdc.simulator.car import Car
+from sdc.simulator.car_condition import Tuning
 from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv, Step
 from sdc.simulator.safety_brake import guard
 from sdc.simulator.track import Track
@@ -40,6 +42,11 @@ from sdc.training.run_folder import (
 from sdc.training.settings import TrainSettings
 
 log = logging.getLogger(__name__)
+
+# with `new_track` "lap": a track is learnt when this many drives average a lap, and one that
+# stays too hard is left after so many exams
+DRIVES_TO_JUDGE = 20
+MOST_EXAMS = 4
 
 Report = Callable[[str, dict[str, Any]], None]
 
@@ -94,6 +101,7 @@ class Progress:
 
     def __init__(self, cars: int) -> None:
         self.running = np.zeros(cars)  # reward so far in the drives still going
+        self.last_laps: deque[float] = deque(maxlen=DRIVES_TO_JUDGE)
         self.clear()
 
     def clear(self) -> None:
@@ -104,9 +112,15 @@ class Progress:
         done = out.terminated | out.truncated
         for i in np.flatnonzero(done):
             self.recent["return"].append(self.running[i])
-            self.recent["laps"].append(out.episode_progress[i] / track_length)
+            laps = out.episode_progress[i] / track_length
+            self.recent["laps"].append(laps)
+            self.last_laps.append(laps)
             self.recent["crash"].append(float(out.end[i] in CRASHES))
         self.running[done] = 0.0
+
+    def can_lap(self) -> bool:
+        """The last drives made a full lap on average."""
+        return len(self.last_laps) == DRIVES_TO_JUDGE and float(np.mean(self.last_laps)) >= 1
 
     def means(self) -> dict[str, Any]:
         return {k: round(float(np.mean(v)), 4) if v else "" for k, v in self.recent.items()}
@@ -170,12 +184,14 @@ class Trainer:
         stop: Callable[[], bool] = lambda: False,
         report: Report | None = None,
         pace: Callable[[], float] | None = None,
+        top_speed: Callable[[], float] = lambda: 1.0,
     ) -> None:
         """Train until `transitions` or `stop()`.
 
         `report(kind, data)` tells the app what is going on: "start", "track", "frame" (where
         the cars are), "log", "eval" and "done". `pace()` is how many times real time to run
-        at, 0 for as fast as possible.
+        at, 0 for as fast as possible. `top_speed()` is what the car's top speed is multiplied by;
+        it can change on the way.
         """
         s = self.settings
         self.report = report or (lambda kind, data: None)
@@ -184,10 +200,13 @@ class Trainer:
         self.progress = Progress(self.env.n)
         self.stats = dict.fromkeys(self.agent.STATS, float("nan"))
         self.updates_owed = 0.0
+        self.exams_here = 0  # since practice moved to this track
         throttle = Throttle(self.env.agent_dt)
         obs, context = self.env.reset(), self.env.context
 
         while self.transitions < s.transitions and not stop():
+            if top_speed() != self.env.condition.tuning.top_speed:
+                self.env.tune(Tuning(top_speed=top_speed()))
             action = self.agent.choose_action(obs, context)
             controls = self.agent.to_controls(action)
             if s.safety is not None:
@@ -211,18 +230,33 @@ class Trainer:
             if self.transitions >= self.next_log:
                 self._log()
                 self.next_log += s.log_every
+                if s.new_track == "lap" and self.progress.can_lap():
+                    obs, context = self._change_track(), self.env.context
             if self.transitions >= self.next_eval:
                 if self._evaluate(stop) is None:
                     break  # stopped in the middle: it's done again after a resume
                 self.next_eval += s.eval_every
-                obs = self.env.reset()  # on another track
-                self.progress.running[:] = 0.0
+                self.exams_here += 1
+                stay = s.new_track == "lap" and self.exams_here < MOST_EXAMS
+                obs = self._change_track(self.env.track if stay else None)
+                context = self.env.context
             if self.transitions >= self.next_checkpoint:
                 self.checkpoint()
                 self.next_checkpoint += s.checkpoint_every
 
         self.checkpoint()
         self.report("done", {"transitions": self.transitions})
+
+    def _change_track(self, track: Track | None = None) -> np.ndarray:
+        """Start every car on `track`, or on another one from the pool."""
+        if track is None:
+            self.exams_here = 0
+            self.progress.last_laps.clear()
+            others = [t for t in self.pool.tracks if t is not self.env.track]
+            if self.settings.new_track == "lap" and others:
+                track = others[int(self.env.rng.integers(len(others)))]
+        self.progress.running[:] = 0.0
+        return self.env.reset(track=track)
 
     def _what_happened(
         self, obs: np.ndarray, context: np.ndarray, action: np.ndarray, out: Step
@@ -272,6 +306,7 @@ class Trainer:
             stop,
             recorder,
             s.safety,
+            self.env.condition.tuning,
         )
         if result is None:
             return None
@@ -312,7 +347,7 @@ class Trainer:
             "y": st.y.copy(),
             "yaw": st.yaw.copy(),
             "vx": st.vx.copy(),
-            "scan": env.senses.scan.astype(np.float32),
+            "scan": env.exact_scan().astype(np.float32),
             "laps": env.travelled / env.track.length,
             "transitions": self.transitions,
             "episodes": self.episodes,

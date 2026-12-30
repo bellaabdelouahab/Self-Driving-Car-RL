@@ -52,7 +52,7 @@ class Scene:
             st.y.copy(),
             st.yaw.copy(),
             st.vx.copy(),
-            env.senses.scan.copy(),
+            env.exact_scan(),
             laps,
             env.senses.lidar.angles,
             env.senses.lidar.mount,

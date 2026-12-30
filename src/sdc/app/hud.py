@@ -239,7 +239,7 @@ class StatsCard(Widget):
 def hud_info(w: Window) -> HudInfo:
     """What the card shows about the watched car."""
     sc, i, dt = w.scene, min(w.focus, w.scene.n - 1), w.env.agent_dt
-    copies = f"ringed car, {sc.n - 1} faded copies" if sc.n > 1 else ""
+    copies = f"solid car, {sc.n - 1} faded copies" if sc.n > 1 else ""
     track = f"track {w.track_index + 1} of {len(w.tracks)}"
     now = w.sim_time
     timing: Hashable = ("here", id(w.env), sc.track.spec.id)  # what the lap times are of

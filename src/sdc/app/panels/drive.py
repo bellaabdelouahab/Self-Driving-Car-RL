@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from sdc.app.layout import Column
 from sdc.app.menu import Tab
-from sdc.app.panels.common import more, note, sync
+from sdc.app.panels.common import FASTEST, more, note, sync
 from sdc.app.widgets import DIM, BigButton, Label, Slider, Toggle
 
 if TYPE_CHECKING:
@@ -26,6 +26,13 @@ def drive_tab(w: Window) -> Tab:
     def set_pedals(value: float) -> None:
         steering.pedal_speed = value
 
+    mine = steering.top_speed * 3.6
+    top = Slider("Top speed", 5, FASTEST, mine, w.set_your_top_speed, "{:.0f} km/h", 5)
+    slippery = Toggle(
+        "Drive the AI's car: slippery, and things break",
+        not steering.good_car,
+        lambda on: w.set_good_car(not on),
+    )
     start = BigButton("Stop driving", lambda: w.set_human(not w.human))
     how_far = Slider(
         "How far it steers", 0.4, 1.6, steering.sensitivity, set_sensitivity, "{:.0%}", 0.05
@@ -48,7 +55,8 @@ def drive_tab(w: Window) -> Tab:
     body = Column(
         Label("Space pulls the handbrake", DIM),
         start,
-        more(w, Column(how_far, how_fast, pedals, recording, status)),
+        top,
+        more(w, Column(slippery, how_far, how_fast, pedals, recording, status)),
     )
     return Tab(
         "Drive",

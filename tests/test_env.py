@@ -376,3 +376,18 @@ def test_a_patch_makes_a_drifting_car_slide():
             slip = max(slip, abs(float(rear_slip_angle(env.state, env.params)[0])))
         slides.append(slip)
     assert slides[1] > 2 * slides[0]
+
+
+def test_cars_that_start_together_stand_side_by_side_on_the_road():
+    from sdc.simulator.random_tracks import TrackPool
+
+    track = TrackPool(1, seed=3).tracks[0]
+    settings = EnvSettings(cars=8, random_start=False, both_directions=False)
+    env = BatchedEnv(Car.builtin(), track, settings, seed=0)
+    env.side_by_side = True
+    env.reset()
+    assert np.ptp(env.state.yaw) == 0
+    assert (np.abs(track.progress_delta(env.s[0], env.s)) < 0.2).all()  # s wraps at the line
+    assert (np.diff(env.lateral) > 0).all()
+    env.step(np.zeros((8, 3)))
+    assert (env.gap > 0.1).all()

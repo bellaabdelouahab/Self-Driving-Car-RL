@@ -59,6 +59,9 @@ DISCRETE_ACTIONS = np.array(
 ContextSampler = Callable[[np.random.Generator, int], tuple[Array, Array]]
 
 
+START_GAP = 0.25  # metres between the wall and the outer cars of a start line
+
+
 class End(IntEnum):
     """Why a drive ended."""
 
@@ -107,6 +110,7 @@ class BatchedEnv:
         self.weights = s.rewards.vector()
         # set: each drive draws its own reward weights and drift on/off (training/goals.py)
         self.sampler: ContextSampler | None = None
+        self.side_by_side = False  # cars that start together stand next to each other
         self.senses = Senses(car, s)
         self.condition = CarCondition(self.params, s, frame_size(s))
         self.frame_size = frame_size(s)
@@ -211,6 +215,9 @@ class BatchedEnv:
             self.track.pose_at(float(a), int(d)) for a, d in zip(start, direction, strict=True)
         ]
         x, y, yaw = np.array([(q.x, q.y, q.yaw) for q in poses]).T
+        if self.side_by_side and not self.settings.random_start:
+            side = self._start_line()[mask]
+            x, y = x - side * np.sin(yaw), y + side * np.cos(yaw)
         self.state.reset(mask, x, y, yaw)
         self.direction[mask] = direction
         if self.sampler is not None:
@@ -230,6 +237,11 @@ class BatchedEnv:
         fresh = self._look(scanning=mask)
         for frame in self.senses.frames:
             frame[mask] = fresh[mask]
+
+    def _start_line(self) -> Array:
+        """How far left of the middle each car starts when they stand side by side."""
+        room = float(np.min(self.track.width)) / 2 - self.params.width / 2 - START_GAP
+        return np.linspace(-1, 1, self.n) * max(room, 0.0) if self.n > 1 else np.zeros(1)
 
     def _starting_points(self, k: int) -> tuple[Array, Array]:
         """Metres along the track and direction for `k` cars."""
@@ -265,6 +277,11 @@ class BatchedEnv:
             return
         self.discs = lay_obstacles(self.track, count, o.radius, self.rng, cars, o.clear)
         self.disc_velocity = headings(o.speed, self.rng, len(self.discs))
+
+    def exact_scan(self) -> Array:
+        """Where the LiDAR beams really end right now, (cars, beams) metres. The drivers get an
+        older reading with some error in it, `senses.scan`; this one is for drawing."""
+        return self.senses.lidar.scan(self.track, self.state, discs=self.discs)
 
     # --- driving ---
 
@@ -329,6 +346,7 @@ class BatchedEnv:
         if len(self.patches) and self.car_drift.any():  # less grip on a slippery patch
             drift_physics = drift_physics.copy()
             slippery = grip_at(self.patches, self.state.x, self.state.y)
+            slippery = np.where(self.condition.looked_after, 1.0, slippery)
             drift_physics[:, DRIFT["mu"]] *= slippery
 
         crashed = np.zeros(self.n, dtype=bool)
