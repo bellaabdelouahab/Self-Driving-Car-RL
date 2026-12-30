@@ -65,6 +65,17 @@ def test_bake_paints_the_road_where_the_physics_has_it(name):
     assert (baked.rgba[..., 3] == 255).all()
 
 
+@pytest.mark.parametrize("name", THEMES)
+def test_nothing_stands_on_the_road(name):
+    track = stadium()
+    bare, full = (bake(track, name, scenery=on) for on in (False, True))
+    changed = (bare.rgba != full.rgba).any(axis=2)
+    rows, cols = np.nonzero(changed)
+    assert changed.mean() > 0.05  # something stands around it
+    places = full.origin + (np.column_stack([cols, rows]) + 0.5) * full.pixel
+    assert track.distance(places).max() < 0
+
+
 def test_circuit_has_a_chequered_start_line():
     track = stadium()
     baked = bake(track, "circuit")

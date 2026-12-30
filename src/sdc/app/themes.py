@@ -3,24 +3,26 @@
 Everything is drawn with numpy from the track's geometry, so there are no image files to
 ship. The road edge comes from the track's own distance field, so the asphalt ends exactly
 where the physics puts the wall; kerbs, run-off and pavement are drawn outside it.
+Trees and buildings come from scenery.py.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
+from sdc.app.scenery import Canvas, draw_scenery
 from sdc.simulator import geometry as geo
 from sdc.simulator.geometry import Array
 from sdc.simulator.track import Track
 
 PIXEL = 0.025  # metres per pixel of the baked image
-MARGIN = 6.0  # metres of surroundings baked around the track
+MARGIN = 9.0  # metres of surroundings baked around the track
 FADE = 2.0  # metres over which the surroundings fade into the plain background
 MAX_SIDE = 8192  # pixels; many graphics cards take no bigger picture
 MAX_PIXELS = 9_000_000  # big drawn tracks get coarser pixels instead of a huge image
@@ -29,6 +31,8 @@ KERB_MIN = 0.8  # metres: shorter kerb runs are dropped
 KERB_BLOCK, KERB_WIDTH = 0.22, 0.16  # metres, of one red or white block
 LINE = (0.035, 0.085)  # metres from the road's edge to the painted line's two sides
 DASH = (0.8, 0.022)  # metres from one centre dash to the next, and half its width
+TRAP_WIDTH = 1.5  # metres of gravel outside a tight bend
+TRAP_EASE = 1.2  # metres over which it gets that wide
 KERB_PAD = 0.4  # metres a kerb runs on before and after the tight part
 
 RGB = tuple[int, int, int]
@@ -51,85 +55,118 @@ class Theme:
     patch: str  # what low-grip patches look like: dust, puddle, mud or oil
     gravel: float  # 0..1: stones in the road (a little reads as asphalt aggregate)
     ruts: float  # 0..1: darker wheel tracks
-    glow: float  # 0..1: lit edge lines and floodlights (night)
+    glow: float  # 0..1: edge lines that shine
     props: tuple[str, ...]  # obstacle props, small to large (see app/props.py)
     slabs: float = 0.0  # metres: paving slabs in the surroundings; 0 = none
+    edge_line_right: RGB | None = None  # None: the same as `edge_line`, which is the left one
+    rubber: float = 0.0  # 0..1: how dark the tyres of many cars have made the road
+    trap: RGB | None = None  # gravel on the outside of tight bends
+    grid: bool = False  # places to start from, behind the start line
+    zebra: bool = False  # a crossing at the start instead of a chequered line
+    ragged: float = 0.0  # metres the edge of the band wanders
+    scenery: str = ""  # what stands around the road, see scenery.py
+    keep_off: float = 0.0  # metres it stays away from the road
 
     @property
     def background(self) -> RGB:
         return self.surround
 
 
-CIRCUIT = Theme(
+CIRCUIT = Theme(  # a classic race track
     name="circuit",
-    surround=(70, 118, 52),
+    surround=(88, 126, 62),
     surround_grain=0.10,
-    stripes=0.035,
-    road=(84, 86, 90),
-    road_grain=0.08,
+    stripes=0.03,
+    road=(74, 76, 81),
+    road_grain=0.07,
     edge_line=(238, 238, 234),
-    kerbs=((206, 38, 36), (240, 240, 236)),
-    band=None,
-    band_width=0.0,
+    kerbs=((200, 40, 38), (240, 240, 236)),
+    band=(104, 142, 72),  # a strip of short grass
+    band_width=0.5,
     centre_dash=None,
     checker=True,
     patch="dust",
-    gravel=0.3,
+    gravel=0.25,
     ruts=0.0,
     glow=0.0,
     props=("cone", "tyre", "barrel", "tyres", "bales"),
+    rubber=1.0,
+    trap=(206, 186, 146),
+    grid=True,
+    scenery="park",
+    keep_off=2.0,
 )
 
-STREET = Theme(
+STREET = Theme(  # a city from above
     name="street",
-    surround=(74, 76, 78),
-    surround_grain=0.06,
+    surround=(128, 126, 122),
+    surround_grain=0.05,
     stripes=0.0,
-    road=(56, 58, 62),
+    road=(62, 64, 69),
     road_grain=0.07,
-    edge_line=None,
+    edge_line=(214, 212, 204),
     kerbs=None,
-    band=(150, 148, 142),
-    band_width=0.32,
-    centre_dash=(232, 228, 214),
-    slabs=1.5,
+    band=(176, 172, 163),
+    band_width=0.42,
+    centre_dash=(238, 196, 84),
+    slabs=1.0,
     checker=False,
     patch="puddle",
     gravel=0.3,
     ruts=0.0,
     glow=0.0,
     props=("cone", "barrel", "tyre", "barrels", "car"),
+    rubber=0.35,
+    zebra=True,
+    scenery="city",
+    keep_off=0.75,
 )
 
-RALLY = Theme(
+RALLY = Theme(  # a gravel road through the woods
     name="rally",
-    surround=(104, 92, 62),
+    surround=(92, 98, 58),
     surround_grain=0.16,
     stripes=0.0,
-    road=(158, 132, 98),
-    road_grain=0.12,
+    road=(176, 150, 114),
+    road_grain=0.10,
     edge_line=None,
     kerbs=None,
-    band=(128, 108, 80),
-    band_width=0.18,
+    band=(122, 112, 74),
+    band_width=0.3,
     centre_dash=None,
     checker=False,
     patch="mud",
-    gravel=1.0,
-    ruts=1.0,
+    gravel=0.9,
+    ruts=1.6,
     glow=0.0,
     props=("cone", "tyre", "tyres", "bales", "car"),
+    ragged=0.22,
+    scenery="forest",
+    keep_off=0.45,
 )
 
-NIGHT = replace(
-    CIRCUIT,
+NIGHT = Theme(  # neon
     name="night",
-    surround=(18, 34, 22),
-    road=(34, 36, 42),
-    kerbs=((120, 26, 28), (150, 150, 152)),
-    edge_line=(255, 250, 225),
+    surround=(15, 16, 30),
+    surround_grain=0.05,
+    stripes=0.0,
+    road=(30, 31, 46),
+    road_grain=0.06,
+    edge_line=(255, 84, 176),
+    edge_line_right=(112, 136, 255),
+    kerbs=None,
+    band=None,
+    band_width=0.8,  # as far as the lines light the ground
+    centre_dash=(74, 76, 112),
+    slabs=1.0,
+    checker=True,
     patch="oil",
+    gravel=0.15,
+    ruts=0.0,
     glow=1.0,
+    props=("cone", "tyre", "barrel", "tyres", "bales"),
+    scenery="neon city",
+    keep_off=1.1,
 )
 
 BY_NAME: dict[str, Theme] = {t.name: t for t in (CIRCUIT, STREET, RALLY, NIGHT)}
@@ -212,6 +249,16 @@ def kerb_runs(track: Track, spacing: float = 0.05) -> tuple[Array, Array, Array,
     return pts, s, width, tight
 
 
+def bends(track: Track, line: Array, smooth: float) -> Array:
+    """How the road turns at each point of `line`, one for the tightest: positive to the left,
+    evened out over `smooth` metres."""
+    k = geo.curvature(line, track.closed)
+    size = max(1, round(smooth * len(line) / max(track.length, 1e-6)))
+    for _ in range(2):
+        k = ndimage.uniform_filter1d(k, size, mode="wrap" if track.closed else "nearest")
+    return np.asarray(k / max(float(np.abs(k).max()), 0.15))
+
+
 def _cover(d: np.ndarray, edge: float, px: float) -> np.ndarray:
     """0..1 coverage of `d > edge`, blended over one pixel so edges don't stair-step."""
     return np.clip((d - edge) / px + 0.5, 0, 1)
@@ -231,6 +278,7 @@ def bake(
     theme: Theme | str = DEFAULT,
     patches: Array | None = None,
     max_pixels: int = MAX_PIXELS,
+    scenery: bool = True,
 ) -> Baked:
     """The track, its surroundings and its low-grip patches as one image."""
     t = get_theme(theme) if isinstance(theme, str) else theme
@@ -265,14 +313,15 @@ def bake(
     if t.slabs:
         jx = np.abs((xs / t.slabs) % 1 - 0.5) > 0.5 - px / t.slabs
         jy = np.abs((ys / t.slabs) % 1 - 0.5) > 0.5 - px / t.slabs
-        img *= np.where(jy[:, None] | jx[None, :], 0.86, 1.0)[..., None]
+        joint = 1.6 if t.glow else 0.9
+        img *= np.where(jy[:, None] | jx[None, :], joint, 1.0)[..., None]
         # each slab a slightly different shade
         sx, sy = np.floor(xs / t.slabs).astype(int), np.floor(ys / t.slabs).astype(int)
         shade = np.sin(sy[:, None] * 12.9898 + sx[None, :] * 78.233) * 43758.5453 % 1
         img *= (0.96 + 0.06 * shade)[..., None]
 
     # only pixels near the road need to know where along the track they are
-    reach = t.band_width + 0.25
+    reach = max(t.band_width + t.ragged, TRAP_WIDTH if t.trap else 0) + 0.25
     near = d > -reach - 0.1
     ri, ci = np.nonzero(near)
     p = np.column_stack([xs[ci], ys[ri]]).astype(np.float64)
@@ -290,15 +339,31 @@ def bake(
 
     road_alpha = _cover(dn, 0.0, px)
     out = 1 - road_alpha
+    turn = bends(track, line, 3.0)[idx].astype(np.float32)
 
     if t.band is not None:
         band = np.asarray(t.band, np.float32) * (1 + 0.5 * t.surround_grain * gn[:, None])
-        if t.name == "street":  # slab joints
+        if t.slabs:  # slab joints
             joint = np.abs(((s / 0.5) % 1) - 0.5) > 0.47
             band = band * np.where(joint, 0.85, 1.0)[:, None]
             kerb_stone = _cover(-dn, 0.0, px) * _cover(dn, -0.05, px)
             band = band + (np.array([30, 30, 30], np.float32) * kerb_stone[:, None])
-        _mix(view, band, _cover(dn, -t.band_width, px) * out)
+        wander = t.ragged * tiled(shape, 256, 0.16 / px, seed + 9)[near] if t.ragged else 0
+        _mix(view, band, _cover(dn + wander, -t.band_width, px) * out)
+
+    if t.trap is not None:
+        # as wide as the smoothed share of tight road around each point, so it starts gently
+        size = max(1, round(2 * TRAP_EASE / 0.05))
+        share = ndimage.uniform_filter1d(
+            tight.astype(np.float32), size, mode="wrap" if track.closed else "nearest"
+        )
+        width = TRAP_WIDTH * share[idx] * np.clip(-4 * turn * np.sign(lat), 0, 1)
+        gravel = tiled(shape, 256, 0.5, seed + 3)[near]
+        stones = np.asarray(t.trap, np.float32) * (1 + 0.13 * gravel + 0.05 * gn)[:, None]
+        # raked lines along the bend
+        stones *= (1 + 0.035 * np.sin(-dn / 0.14 * 2 * math.pi))[:, None]
+        there = np.clip((dn + width) / (2 * px), 0, 1) * out * (width > 0.1)
+        _mix(view, stones, there)
 
     if t.kerbs is not None:
         red, white = (np.asarray(c, np.float32) for c in t.kerbs)
@@ -322,17 +387,25 @@ def bake(
         for side in (-0.32, 0.32):
             rut = np.exp(-(((lat - side) / 0.16) ** 2))
             road *= (1 - 0.07 * t.ruts * rut)[:, None]
+    if t.rubber:  # darkest where cars drive most: near the inside of a bend
+        most = turn * (w_line[idx] / 2 - 0.35)
+        half = 0.28 * w_line[idx]
+        road *= (1 - 0.2 * t.rubber * np.exp(-(((lat - most) / half) ** 2)))[:, None]
     _mix(view, road, road_alpha)
 
     if t.edge_line is not None:
-        line_mask = _cover(dn, LINE[0], px) * _cover(-dn, -LINE[1], px)
+        right = t.edge_line if t.edge_line_right is None else t.edge_line_right
+        paint = np.where((lat > 0)[:, None], t.edge_line, right).astype(np.float32)
         if t.glow:
-            halo = np.exp(-(((dn - 0.06) / 0.09) ** 2)) * 0.35 * t.glow
-            view += np.asarray(t.edge_line, np.float32) * halo[:, None] * 0.5
-        _mix(view, t.edge_line, line_mask)
+            off = np.abs(dn - 0.06)
+            shine = 0.5 * np.exp(-((off / 0.1) ** 2)) + 0.28 * np.exp(-off / 0.22)
+            view += paint * (t.glow * shine * np.clip((reach + dn) / 0.4, 0, 1))[:, None]
+        _mix(view, paint, _cover(dn, LINE[0], px) * _cover(-dn, -LINE[1], px))
 
     if t.centre_dash is not None:
         dash = _cover(-np.abs(lat), -DASH[1], px) * (((s / DASH[0]) % 1) < 0.5) * road_alpha
+        if t.zebra:  # not across the crossing
+            dash *= (s - float(track._s[track.spec.start_index])) % track.length > 1.1
         _mix(view, np.asarray(t.centre_dash, np.float32) * (0.9 + 0.1 * gn[:, None]), dash * 0.9)
 
     if t.checker:
@@ -352,8 +425,8 @@ def bake(
     if patches is not None and len(patches):
         _patches(img, d, lo, px, patches, t, seed)
 
-    if t.glow:
-        _floodlights(img, track, lo, px, t.glow)
+    if t.scenery and scenery:
+        draw_scenery(t.scenery, Canvas(img, lo, px, track), t.keep_off)
 
     # fade the surroundings into the plain background at the image's edge
     ramp_y = np.clip(np.minimum(ys - lo[1], hi[1] - ys) / FADE, 0, 1).astype(np.float32)
@@ -401,26 +474,3 @@ def _patches(
             sheen = np.exp(-(((dist - 0.55) / 0.12) ** 2)) * np.clip(n + 0.2, 0, 1)
             colour = colour + 55 * sheen[..., None]
         _mix(view, colour, a * on_road)
-
-
-def _floodlights(img: np.ndarray, track: Track, lo: Array, px: float, strength: float) -> None:
-    """Pools of warm light along the track, every few metres, on alternating sides."""
-    rows, cols = img.shape[:2]
-    reach = 3.0  # metres a pool lights
-    tint = np.array([1.0, 0.95, 0.82], np.float32)
-    for k, s in enumerate(np.arange(0.0, track.length, 7.0)):
-        pose = track.pose_at(float(s))
-        half = float(np.interp(s, track._s[: len(track.width)], track.width)) / 2
-        side = (half + 0.5) * (1 if k % 2 else -1)
-        x = pose.x - math.sin(pose.yaw) * side
-        y = pose.y + math.cos(pose.yaw) * side
-        c0, c1 = max(0, int((x - reach - lo[0]) / px)), min(cols, int((x + reach - lo[0]) / px))
-        r0, r1 = max(0, int((y - reach - lo[1]) / px)), min(rows, int((y + reach - lo[1]) / px))
-        if c0 >= c1 or r0 >= r1:
-            continue
-        yy = lo[1] + (np.arange(r0, r1) + 0.5) * px
-        xx = lo[0] + (np.arange(c0, c1) + 0.5) * px
-        dist = np.hypot(xx[None, :] - x, yy[:, None] - y)
-        gain = 1 + 1.4 * strength * np.exp(-((dist / 1.8) ** 2))
-        img[r0:r1, c0:c1] *= 1 + (gain[..., None] - 1) * tint
-        img[r0:r1, c0:c1] += (np.clip(0.12 - dist, 0, 0.12) / 0.12 * 200)[..., None]  # lamp

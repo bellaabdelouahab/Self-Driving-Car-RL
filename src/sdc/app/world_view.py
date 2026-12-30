@@ -176,7 +176,7 @@ class WorldView:
         if key in self.track_images:
             self._show_road(*self.track_images[key])
             return
-        sketch = bake(track, self.theme, patches, SKETCH_PIXELS)
+        sketch = bake(track, self.theme, patches, SKETCH_PIXELS, scenery=False)
         self._show_road(mipmapped(sketch.rgba), sketch.origin, sketch.pixel)
         self.painting = key, self.painter.submit(bake, track, self.theme, patches)
 

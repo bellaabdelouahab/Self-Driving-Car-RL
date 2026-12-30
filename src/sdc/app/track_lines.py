@@ -16,6 +16,8 @@ from sdc.simulator.track import Track
 STEP = KERB_BLOCK / 4  # metres of road per piece
 SLAB, KERBSTONE = 0.5, 0.05  # metres, of the pavement beside a street
 CHECK = 0.1  # metres, a square of the start line
+GRID_PLACES, GRID_GAP = 8, 0.55  # how many places to start from, and metres between two
+GRID_WIDE, GRID_LINE = 0.36, 0.025  # metres, of a place and of its painted line
 GRAIN_PIXELS, GRAIN_METRES = 512, 3.2  # the fine texture laid over everything, and its size
 
 
@@ -44,7 +46,6 @@ class Lines:
         self._draw(theme)
 
     def _draw(self, t: Theme) -> None:
-        dim = 0.6 if t.glow else 1.0
         for side in (1, -1):
             if t.kerbs is not None:
                 red, white = (np.asarray(c, float) for c in t.kerbs)
@@ -57,18 +58,25 @@ class Lines:
                 stone = np.asarray(t.band, float) * np.where(gap, 0.85, 1.0)[:, None]
                 self._strip(side, -t.band_width, -KERBSTONE, stone)
                 self._strip(side, -KERBSTONE, 0.0, stone + 30)
-                self._strip(side, 0.0, LINE[0], np.asarray(t.road, float))
             if t.edge_line is not None:
                 self._strip(side, 0.0, LINE[0], np.asarray(t.road, float))  # a clean road edge
-                self._strip(side, *LINE, np.asarray(t.edge_line, float))
+                paint = t.edge_line_right if side < 0 and t.edge_line_right else t.edge_line
+                self._strip(side, *LINE, np.asarray(paint, float))
         if t.centre_dash is not None:
             on = ((self.s[:-1] + STEP / 2) / DASH[0]) % 1 < 0.5
+            if t.zebra:  # not across the crossing
+                here = float(self.track._s[self.track.spec.start_index])
+                on &= (self.s[:-1] - here) % self.length > 1.1
             a, b = (self.line + self.left * e for e in (-DASH[1], DASH[1]))
             self._pieces(
                 a, b, np.asarray(t.centre_dash, float), np.asarray(t.centre_dash, float), on
             )
         if t.checker:
-            self._start_line(dim)
+            self._start_line()
+        if t.grid:
+            self._grid()
+        if t.zebra:
+            self._zebra()
 
     def _strip(
         self,
@@ -96,23 +104,51 @@ class Lines:
         self.corners.append(corners)
         self.colors.append(colors)
 
-    def _start_line(self, dim: float) -> None:
+    def _box(self, x: float, y: float, w: float, h: float, shade: float = 236.0) -> None:
+        """A painted box. Its corner is `x` metres ahead of the start and `y` to its left."""
         start = self.track.pose_at(float(self.track._s[self.track.spec.start_index]))
         ahead = np.array([np.cos(start.yaw), np.sin(start.yaw)])
         left = np.array([-ahead[1], ahead[0]])
-        half = float(self.track.width[self.track.spec.start_index]) / 2 - LINE[1]
+        corner = np.array([start.x, start.y]) + ahead * x + left * y
+        corners = [corner, corner + ahead * w, corner + ahead * w + left * h, corner + left * h]
+        self.corners.append(np.array([corners]))
+        self.colors.append(np.full((1, 4, 3), shade))
+
+    def _half_at_start(self) -> float:
+        return float(self.track.width[self.track.spec.start_index]) / 2 - LINE[1]
+
+    def _start_line(self) -> None:
+        half = self._half_at_start()
         edges = np.clip(
             np.arange(-np.ceil(half / CHECK), np.ceil(half / CHECK) + 1) * CHECK, -half, half
         )
         for row in (-1, 0):
             for k, (lo, hi) in enumerate(pairwise(edges)):
-                at = [(row, lo), (row + 1, lo), (row + 1, hi), (row, hi)]
-                corners = [
-                    np.array([start.x, start.y]) + ahead * x * CHECK + left * y for x, y in at
-                ]
-                self.corners.append(np.array([corners]))
-                shade = 20.0 if (row + k) % 2 else 240.0
-                self.colors.append(np.full((1, 4, 3), shade * dim))
+                self._box(row * CHECK, lo, CHECK, hi - lo, 20.0 if (row + k) % 2 else 240.0)
+
+    def _grid(self) -> None:
+        """Places to start from, right and left in turn, as far as the road is straight."""
+        middle = 0.48 * self._half_at_start()
+        here = float(self.track._s[self.track.spec.start_index])
+        yaw = self.track.pose_at(here).yaw
+        for k in range(GRID_PLACES):
+            back = 0.35 + k * GRID_GAP
+            if back > here and not self.track.closed:
+                return
+            if abs(np.sin(self.track.pose_at((here - back) % self.length).yaw - yaw)) > 0.12:
+                return
+            y = (middle if k % 2 else -middle) - GRID_WIDE / 2
+            self._box(-back, y, GRID_LINE, GRID_WIDE)
+            for edge in (y, y + GRID_WIDE - GRID_LINE):
+                self._box(-back - 0.16, edge, 0.16, GRID_LINE)
+
+    def _zebra(self) -> None:
+        half = self._half_at_start() - 0.05
+        bars = max(3, round(2 * half / 0.26))
+        wide = 2 * half / (2 * bars - 1)
+        for k in range(bars):
+            self._box(0.35, -half + 2 * k * wide, 0.6, wide)
+        self._box(0.12, -half, 0.06, half)  # where the traffic waits
 
     def triangles(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Points (n, 2), their colours (n, 4) as bytes, and three point numbers per triangle."""

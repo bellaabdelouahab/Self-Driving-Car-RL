@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Four new looks for the tracks: a race circuit with gravel traps and a start grid, a city, a gravel road through a forest, and neon at night.
 - You see the driver's test drives while it trains, where the picture used to freeze, and a bar for each test so far. A new training is tested every 20,000 steps.
 - When a training stops you can give the driver a name.
 - The terminal shows a line per test instead of TensorFlow's notes.
