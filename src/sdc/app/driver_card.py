@@ -6,6 +6,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sdc.app.widgets import (
@@ -52,6 +53,10 @@ BUILTIN = {
 
 def title(name: str) -> str:
     """A run's name the way a person would write it."""
+    try:  # one trained here is named after when it started
+        return f"{datetime.strptime(name, 'trained-%Y%m%d-%H%M%S'):%d %b, %H:%M}"
+    except ValueError:
+        pass
     words = name.replace("_", " ").strip()
     return words[:1].upper() + words[1:]
 

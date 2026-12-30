@@ -92,7 +92,7 @@ class HudInfo:
     def columns(self) -> list[tuple[str, str]]:
         """What the bar says, a heading and a value each."""
         lap = (
-            ("Done", f"{self.laps % 1:.0%}")
+            ("Lap driven", f"{self.laps % 1:.0%}")
             if self.lap is None
             else ("This lap", lap_time(self.lap))
         )
