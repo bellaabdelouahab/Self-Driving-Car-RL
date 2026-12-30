@@ -5,23 +5,23 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from sdc.app.driver_card import title
-from sdc.app.fields import NumberBox
 from sdc.app.layout import Column
 from sdc.app.menu import Tab
-from sdc.app.panels.common import note, starts
+from sdc.app.panels.common import car_count, note, starts
 
 if TYPE_CHECKING:
     from sdc.app.window import Window
 
-MOST_CARS = 64
+CARS = (1, 2, 4, 8, 16, 32, 64)
 
 
 def watch_tab(w: Window) -> Tab:
     who = note()
-    cars = NumberBox("Cars", 1, MOST_CARS, w.env.n, w.set_cars)
+    cars = car_count(CARS, w.env.n, w.set_cars)
 
     def update() -> None:
-        cars.set(w.env.n)
+        if str(w.env.n) in cars.options:
+            cars.set(cars.options.index(str(w.env.n)))
         if w.training is not None:
             who.text = "a new driver is learning: stop it in Train"
         elif w.loader.name:

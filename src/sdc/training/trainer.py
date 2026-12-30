@@ -7,11 +7,13 @@ an exam, and the best driver so far is saved.
 
 from __future__ import annotations
 
+import csv
 import json
 import logging
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, astuple
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +51,9 @@ DRIVES_TO_JUDGE = 20
 MOST_EXAMS = 4
 
 Report = Callable[[str, dict[str, Any]], None]
+# what someone changed while it trains: ("car", (tuning, whether the tyres can slide)),
+# ("tracks", the settings that say what to practise on) or ("steps", how long to train)
+Change = tuple[str, Any]
 
 
 class Throttle:
@@ -74,6 +79,17 @@ class Throttle:
             sleep(ahead)
         elif ahead < -self.BEHIND:
             self.start, self.simulated = now, 0.0
+
+
+def drop_rows_after(path: Path, transitions: int) -> None:
+    if not path.exists():
+        return
+    with path.open(newline="") as f:
+        rows = list(csv.reader(f))
+    kept = rows[:1] + [r for r in rows[1:] if r and float(r[0]) <= transitions]
+    if len(kept) < len(rows):
+        with path.open("w", newline="") as f:
+            csv.writer(f).writerows(kept)
 
 
 def make_agent(s: TrainSettings, obs_size: int, context_size: int) -> DDQN | SAC:
@@ -139,6 +155,7 @@ class Trainer:
         self.curriculum: Curriculum | None = None
         self._set_goal()
         self.best = -np.inf
+        self.best_car: list[float] | None = None  # the car that score was driven with
         self.episodes = 0
         self.report: Report = lambda kind, data: None
         self.next_eval = s.eval_every
@@ -184,14 +201,13 @@ class Trainer:
         stop: Callable[[], bool] = lambda: False,
         report: Report | None = None,
         pace: Callable[[], float] | None = None,
-        top_speed: Callable[[], float] = lambda: 1.0,
+        changes: Callable[[], Iterable[Change]] = tuple,
     ) -> None:
         """Train until `transitions` or `stop()`.
 
         `report(kind, data)` tells the app what is going on: "start", "track", "frame" (where
         the cars are), "log", "eval" and "done". `pace()` is how many times real time to run
-        at, 0 for as fast as possible. `top_speed()` is what the car's top speed is multiplied by;
-        it can change on the way.
+        at, 0 for as fast as possible. `changes()` is what was changed since the last step.
         """
         s = self.settings
         self.report = report or (lambda kind, data: None)
@@ -204,9 +220,16 @@ class Trainer:
         throttle = Throttle(self.env.agent_dt)
         obs, context = self.env.reset(), self.env.context
 
-        while self.transitions < s.transitions and not stop():
-            if top_speed() != self.env.condition.tuning.top_speed:
-                self.env.tune(Tuning(top_speed=top_speed()))
+        while self.transitions < self.settings.transitions and not stop():
+            for kind, value in changes():
+                if kind == "car":
+                    self._change_car(*value)
+                elif kind == "steps":
+                    self.keep_settings(transitions=value)
+                    self.report("goal", {"goal": value})
+                else:
+                    obs = self._practise_on(value)
+                context = self.env.context
             action = self.agent.choose_action(obs, context)
             controls = self.agent.to_controls(action)
             if s.safety is not None:
@@ -230,14 +253,14 @@ class Trainer:
             if self.transitions >= self.next_log:
                 self._log()
                 self.next_log += s.log_every
-                if s.new_track == "lap" and self.progress.can_lap():
+                if self.settings.new_track == "lap" and self.progress.can_lap():
                     obs, context = self._change_track(), self.env.context
             if self.transitions >= self.next_eval:
                 if self._evaluate(stop) is None:
                     break  # stopped in the middle: it's done again after a resume
                 self.next_eval += s.eval_every
                 self.exams_here += 1
-                stay = s.new_track == "lap" and self.exams_here < MOST_EXAMS
+                stay = self.settings.new_track == "lap" and self.exams_here < MOST_EXAMS
                 obs = self._change_track(self.env.track if stay else None)
                 context = self.env.context
             if self.transitions >= self.next_checkpoint:
@@ -246,6 +269,26 @@ class Trainer:
 
         self.checkpoint()
         self.report("done", {"transitions": self.transitions})
+
+    def _change_car(self, tuning: Tuning, slides: bool) -> None:
+        """The driver isn't told: it has to notice, and learn to drive this car too."""
+        self.env.tune(tuning)
+        if slides != self.env.settings.drift:
+            self.env.settings = self.env.settings.replace(drift=slides)
+            self.env.car_drift[:] = slides
+            self.keep_settings(env=self.settings.env.replace(drift=slides))
+
+    def _practise_on(self, tracks: dict[str, Any]) -> np.ndarray:
+        self.keep_settings(**tracks)
+        self.pool = self.env.tracks = training_tracks(self.settings)
+        return self._change_track()
+
+    def keep_settings(self, **changes: Any) -> None:
+        """Saved too, so that the driver is shown later in the car it learned with."""
+        self.settings = self.settings.replace(**changes)
+        new = self.folder / "settings.new"
+        self.settings.save(new)
+        new.replace(self.folder / "settings.json")  # whole, or not at all
 
     def _change_track(self, track: Track | None = None) -> np.ndarray:
         """Start every car on `track`, or on another one from the pool."""
@@ -300,7 +343,7 @@ class Trainer:
             self.agent,
             self.car,
             self.eval_tracks,
-            s.exam_env,
+            s.exam_env.replace(drift=self.env.settings.drift),
             s.eval_cars,
             s.seed,
             stop,
@@ -316,9 +359,15 @@ class Trainer:
         add_row(self.folder / "eval.csv", row)
         log.info("eval at %d: %s", self.transitions, result.as_row())
         score = result.score(self.settings.best_by)
+        car = [float(v) for v in (*astuple(self.env.condition.tuning), self.env.settings.drift)]
+        if self.best_car is not None and car != self.best_car:
+            self.best = -np.inf  # that was with another car: the two can't be compared
+        self.best_car = car
         if score > self.best:
             self.best = score
             self.agent.save_policy(self.folder / "best.keras")
+            best = {"best": self.best, "best_car": self.best_car}
+            (self.folder / "best.json").write_text(json.dumps(best))
         if self.curriculum is not None and self.curriculum.advance(result.laps):
             log.info("curriculum: on to stage %d, %s", self.curriculum.stage, self.curriculum.name)
         self.report("eval", {**row, "best": self.best})
@@ -361,11 +410,13 @@ class Trainer:
         """Save everything needed to go on later."""
         state: dict[str, Any] = {
             "best": self.best,
+            "best_car": self.best_car,
             "episodes": self.episodes,
             "next_eval": self.next_eval,
             "next_checkpoint": self.next_checkpoint,
             "next_log": self.next_log,
             "env_rng": self.env.rng.bit_generator.state,
+            "tuning": asdict(self.env.condition.tuning),
         }
         if self.curriculum is not None:
             state["stage"] = self.curriculum.stage
@@ -377,6 +428,13 @@ class Trainer:
         self.agent.load_state(folder)
         state = json.loads((folder / "trainer.json").read_text())
         self.best = state["best"]
+        self.best_car = state.get("best_car")
+        if (self.folder / "best.json").exists():  # newer than the checkpoint after a crash
+            best = json.loads((self.folder / "best.json").read_text())
+            self.best, self.best_car = best["best"], best["best_car"]
+        self.env.tune(Tuning(**state.get("tuning", {})))
+        for name in ("train.csv", "eval.csv"):  # what came after is driven again
+            drop_rows_after(self.folder / name, self.transitions)
         self.episodes = state.get("episodes", 0)  # runs saved before this was kept
         self.next_eval = state["next_eval"]
         self.next_checkpoint = state["next_checkpoint"]

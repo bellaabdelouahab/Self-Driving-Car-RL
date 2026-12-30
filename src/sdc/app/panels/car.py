@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from sdc.app.fields import Pick
 from sdc.app.layout import Column
 from sdc.app.menu import Tab
-from sdc.app.panels.common import more, note, speed_box, sync
+from sdc.app.panels.common import more, note, speed_slider, sync
 from sdc.app.widgets import Button, Slider, Toggle
 from sdc.drivers.memory import GUESSES
 from sdc.simulator.car_condition import Tuning
@@ -34,30 +34,28 @@ def car_tab(w: Window) -> Tab:
 
     t = w.tuning
     grip = Slider("Tyre grip", 0.4, 1.5, t.grip, setter("grip"), "{:.0%}", 0.05)
-    top = speed_box(w)
+    top = speed_slider(w.top_speed, w.set_top_speed)
     brakes = Slider("Brakes", 0.1, 1.5, t.brakes, setter("brakes"), "{:.0%}", 0.05)
     power = Slider("Motor power", 0.5, 1.5, t.power, setter("power"), "{:.0%}", 0.05)
     faults = ["None", "Pulls left", "Pulls right"]
     pull = Pick("Steering fault", faults, PULLS.index(t.pull), lambda i: setter("pull")(PULLS[i]))
-    drift = Toggle("Tyres can slide", w.env.settings.drift, w.set_drift)
+    drift = Toggle("Tyres can slide", w.slides, w.set_drift)
     hint = note(46)
 
     def update() -> None:
         now = w.tuning
         for slider, value in ((grip, now.grip), (brakes, now.brakes), (power, now.power)):
-            if slider.value != value:
-                slider.value = value
-                slider.refresh()
+            slider.set(value)
         top.set(w.top_speed)
         pull.set(PULLS.index(now.pull))
-        sync(drift, w.env.settings.drift)
+        sync(drift, w.slides)
         felt = felt_grip(w)
-        if w.training is not None:
-            hint.text = "only the top speed reaches the ones training"
+        if not w.slides and w.tuning.grip != 1:
+            hint.text = "grip only matters when tyres can slide"
+        elif w.training is not None:
+            hint.text = "the cars training change too, and learn to cope"
         elif felt is not None:
             hint.text = f"the driver isn't told: it feels {felt:.0%} grip"
-        elif not w.env.settings.drift and w.tuning.grip != 1:
-            hint.text = "grip only matters when tyres can slide"
         elif w.tuning != Tuning():
             hint.text = "the driver isn't told what you changed"
         else:

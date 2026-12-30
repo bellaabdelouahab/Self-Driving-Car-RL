@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
-from sdc.app.fields import NumberBox, Pick
+from sdc.app.fields import Pick
 from sdc.app.layout import Collapsible, Column
 from sdc.app.menu import Control
-from sdc.app.widgets import DIM, Label, Toggle
+from sdc.app.widgets import DIM, Label, Slider, Toggle
 
 if TYPE_CHECKING:
     from sdc.app.window import Window
@@ -31,15 +31,20 @@ def note(width: int = 44, lines: int = 1) -> Label:
     return Label("\n".join([" " * width] * lines), DIM)
 
 
+def car_count(options: Sequence[int], now: int, on_change: Callable[[int], None]) -> Pick:
+    """How many cars; `now` joins the list if it isn't one of the usual numbers."""
+    counts = sorted({*options, now})
+    return Pick("Cars", [str(n) for n in counts], counts.index(now), lambda i: on_change(counts[i]))
+
+
 def starts(together: bool, pick: Callable[[bool], None]) -> Pick:
     """Where the cars start: all from one place, or anywhere on the track."""
     options = ["Same place", "Spread out"]
     return Pick("Start from", options, 0 if together else 1, lambda i: pick(i == 0))
 
 
-def speed_box(w: Window) -> NumberBox:
-    """The top speed of every car, also while they train."""
-    return NumberBox("Top speed", SLOWEST, FASTEST, w.top_speed, w.set_top_speed, "km/h")
+def speed_slider(value: float, on_change: Callable[[float], None]) -> Slider:
+    return Slider("Top speed", SLOWEST, FASTEST, value, on_change, "{:.0f} km/h", 5)
 
 
 def more(w: Window, body: Column) -> Collapsible:

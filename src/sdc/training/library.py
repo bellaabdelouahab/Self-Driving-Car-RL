@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 import shutil
 import zipfile
 from dataclasses import dataclass
@@ -188,6 +189,38 @@ def read_run(folder: Path) -> RunInfo:
         int(settings.get("transitions", 0)),
         evals,
     )
+
+
+@dataclass
+class SavedTraining:
+    """A training that was stopped, or finished, and can go on."""
+
+    name: str
+    folder: Path
+    steps: int
+    best: float | None  # laps
+    settings: dict[str, Any]
+    tuning: dict[str, float]  # the car it was learning with
+
+
+def saved_trainings(root: Path) -> list[SavedTraining]:
+    """The last one first. A run made on a GPU isn't here: only the GPU trainer can go on."""
+    found = []
+    for folder in root.glob("*"):
+        checkpoint = folder / "checkpoint"
+        if not checkpoint.exists():
+            checkpoint = folder / "checkpoint.old"  # stopped while swapping
+        try:
+            settings = json.loads((folder / "settings.json").read_text())
+            state = json.loads((checkpoint / "trainer.json").read_text())
+            steps = json.loads((checkpoint / "agent.json").read_text())["transitions"]
+        except (OSError, ValueError, KeyError):
+            continue
+        if settings.get("jax") is None:
+            best = state["best"] if math.isfinite(state["best"]) else None
+            run = SavedTraining(folder.name, folder, steps, best, settings, state.get("tuning", {}))
+            found.append((checkpoint.stat().st_mtime, run))
+    return [run for _, run in sorted(found, key=lambda pair: -pair[0])]
 
 
 def _is_replaced(copy: Path) -> bool:

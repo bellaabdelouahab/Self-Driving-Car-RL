@@ -1,7 +1,6 @@
-"""Settings that take one line: the name on the left, what it is now in a box on the right.
+"""A setting that takes one line: the name on the left, what is picked in a box on the right.
 
-A click on a `Pick` drops down its list, a click on a `NumberBox` lets you type. The menu does
-the opening and passes the keys on (menu.py)."""
+A click on a `Pick` drops down its list; the menu does the opening (menu.py)."""
 
 from __future__ import annotations
 
@@ -42,7 +41,7 @@ class Field(Widget):
     def __init__(self, text: str) -> None:
         super().__init__()
         self.text = text
-        self.busy = False  # its list is open, or someone is typing in it
+        self.busy = False  # its list is open
 
     def shown(self) -> str:
         return ""
@@ -109,6 +108,14 @@ class Pick(Field):
             self.index = index
             self.refresh()
 
+    def offer(self, options: Sequence[str], index: int) -> bool:
+        """Show other options. True if that needs the panel laid out again."""
+        if list(options) == self.options:
+            self.set(index)
+            return False
+        self.options, self.index = list(options), index
+        return True
+
     def choose(self, index: int) -> None:
         self.set(index)
         if self.on_change is not None:
@@ -131,63 +138,6 @@ class Pick(Field):
     def delete(self) -> None:
         self._drop_arrow()
         super().delete()
-
-
-class NumberBox(Field):
-    """A number: click it, type another, and press Enter or click somewhere else."""
-
-    def __init__(
-        self,
-        text: str,
-        lo: int,
-        hi: int,
-        value: float,
-        on_change: Callable[[int], None],
-        unit: str = "",
-    ) -> None:
-        super().__init__(text)
-        self.lo, self.hi, self.value, self.on_change = lo, hi, round(value), on_change
-        self.unit = f" {unit}" if unit else ""
-        self.typed: str | None = None  # None: not typing. Empty: nothing typed yet
-
-    def shown(self) -> str:
-        if self.typed is None:
-            return f"{self.value}{self.unit}"
-        return f"{self.typed}|" if self.typed else f"{self.lo} to {self.hi}"
-
-    def widest(self) -> str:
-        return max(f"{self.hi}{self.unit}", f"{self.lo} to {self.hi}", key=len)
-
-    def set(self, value: float) -> None:
-        """Show another value, without reporting it."""
-        if round(value) != self.value:
-            self.value = round(value)
-            self.refresh()
-
-    def begin(self) -> None:
-        self.typed = ""
-        self.set_busy(True)
-
-    def type(self, text: str) -> None:
-        if self.typed is not None:
-            digits = "".join(c for c in text if c in "0123456789")
-            self.typed = (self.typed + digits)[: len(str(self.hi))]
-            self.refresh()
-
-    def erase(self) -> None:
-        if self.typed is not None:
-            self.typed = self.typed[:-1]
-            self.refresh()
-
-    def finish(self, keep: bool = True) -> None:
-        """Done typing. A number out of range becomes the nearest one that is in it."""
-        typed, self.typed = self.typed, None
-        self.set_busy(False)
-        if keep and typed:
-            value = min(max(int(typed), self.lo), self.hi)
-            if value != self.value:
-                self.set(value)
-                self.on_change(value)
 
 
 class Option(FlatButton):

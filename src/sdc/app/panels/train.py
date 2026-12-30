@@ -7,13 +7,14 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from sdc.app.fields import NumberBox, Pick
-from sdc.app.layout import Column, Row, Shown
+from sdc.app.driver_card import title
+from sdc.app.fields import Pick
+from sdc.app.layout import Column, Shown
+from sdc.app.live_training import FOREVER
 from sdc.app.menu import Tab
-from sdc.app.panels.common import more, note, speed_box, starts
+from sdc.app.panels.common import car_count, more, note, speed_slider, starts
 from sdc.app.widgets import (
     FAINT,
-    GAP,
     SMALL,
     WARN,
     BigButton,
@@ -54,8 +55,9 @@ SLIDERS = {
     "g_force": ("Gentle corners", 5.0, "{:.2f}"),
     "wall": ("Room to walls", 5.0, "{:.2f}"),
 }
-CUSTOM = "Custom"
-MOST_CARS = 256
+CUSTOM, NEW = "Custom", "A new driver"
+TRAIN_STEPS = (250_000, 500_000, 1_000_000, 2_000_000, 5_000_000, FOREVER)
+CARS_LEARNING = (1, 4, 16, 64, 256)
 CARS_SHOWN = (None, 1, 4, 16)  # None: all of them
 TRACKS = {
     "This one": "This track",
@@ -64,6 +66,12 @@ TRACKS = {
     "Both": "Random and mine",
 }
 NEW_TRACK = {"exam": "Now and then", "lap": "Once it can lap"}
+
+
+def step_name(steps: int) -> str:
+    if steps >= FOREVER:
+        return "Until I stop it"
+    return f"{steps / 1e6:g}M steps" if steps >= 1e6 else f"{steps / 1e3:g}k steps"
 
 
 def train_tab(w: Window) -> Tab:
@@ -104,11 +112,14 @@ def train_tab(w: Window) -> Tab:
         w.train_together = on
 
     def pick_tracks(i: int) -> None:
-        w.train_tracks = list(TRACKS)[i]
-        when.show(w.train_tracks != "This one")
+        tracks = list(TRACKS)[i]
+        if tracks == "This one" and w.training is not None:
+            w.keep_this_track()
+        else:
+            w.practise_on(tracks)
 
     def pick_when(i: int) -> None:
-        w.new_track = list(NEW_TRACK)[i]
+        w.practise_on(w.train_tracks, list(NEW_TRACK)[i])
 
     sliders = {
         name: Slider(label, 0.0, most, getattr(w.goal, name), setter(name), form)
@@ -129,15 +140,32 @@ def train_tab(w: Window) -> Tab:
         w.menu_changed,
     )
 
-    top = speed_box(w)
+    top = speed_slider(w.top_speed, w.set_top_speed)
 
     def update() -> None:
         top.set(w.top_speed)
+        where.set(list(TRACKS).index(w.train_tracks))
+        when.show(w.train_tracks != "This one")
         goal.set(goal_index())
         about.text = "your own mix: move the sliders"
         if names[goal.index] != CUSTOM:
             about.text = GOALS[names[goal.index]][1]
-        training = w.training
+        training, saved = w.training, w.go_on_with
+        choose.show(training is None)
+        new.show(training is None and saved is None)
+        live.show(training is not None or saved is None)
+        now = w.saved.index(saved) + 1 if saved in w.saved else 0
+        moved = first.offer(starts_with(), now)
+        if length.offer(list(map(step_name, lengths())), lengths().index(w.train_steps)) or moved:
+            w.menu_changed()
+        if training is None and saved is not None:
+            start.set_text("Continue training")
+            record = f"best {saved.best:.1f} laps" if saved.best is not None else "not tested yet"
+            progress.text = (
+                f"{saved.steps:,} steps done, {record}\n"
+                f"{w.train_status or 'it goes on with the same goal, tracks and car'}"
+            )
+            return
         if training is None:
             start.set_text("Start training")
             progress.text = w.train_status or (
@@ -149,19 +177,42 @@ def train_tab(w: Window) -> Tab:
         minutes, seconds = divmod(int(time.monotonic() - training.started), 60)
         best = training.numbers.get("best")
         tested = f"best so far: {best:.1f} laps on a test track" if best else "not tested yet"
-        progress.text = f"training for {minutes} min {seconds:02d} s\n{tested}"
+        progress.text = f"training for {minutes} min {seconds:02d} s\n{w.train_status or tested}"
 
+    def lengths() -> list[int]:
+        return sorted({*TRAIN_STEPS, w.train_steps})
+
+    def pick_length(i: int) -> None:
+        w.set_train_steps(lengths()[i])
+
+    def pick_start(i: int) -> None:
+        w.choose_training(w.saved[i - 1] if i else None)
+
+    def starts_with() -> list[str]:
+        return [NEW, *(title(s.name) for s in w.saved)]
+
+    # one step is one car driving for 1/20 of a second
+    length = Pick("Train for", list(map(step_name, lengths())),
+                  lengths().index(w.train_steps), pick_length)  # fmt: skip
+    first = Pick("Start with", starts_with(), 0, pick_start)
     where = Pick(
         "Practise on", list(TRACKS.values()), list(TRACKS).index(w.train_tracks), pick_tracks
     )
     seen = Pick("Cars you see", [str(n or "All") for n in CARS_SHOWN],
                 CARS_SHOWN.index(w.train_shown), show_cars)  # fmt: skip
+    # a saved training keeps its goal and cars; its track and car can change once it runs
+    choose = Shown(first, True, w.menu_changed)
+    new = Shown(
+        Column(goal, about, own, car_count(CARS_LEARNING, w.train_cars, learn_with)),
+        True,
+        w.menu_changed,
+    )
+    live = Shown(Column(where, top), True, w.menu_changed)
     body = Column(
-        goal,
-        about,
-        own,
-        where,
-        Row(NumberBox("Cars", 1, MOST_CARS, w.train_cars, learn_with), top, gap=2 * GAP),
+        choose,
+        new,
+        live,
+        length,
         Spacer(),
         start,
         progress,
@@ -171,7 +222,7 @@ def train_tab(w: Window) -> Tab:
         "Train",
         body,
         update,
-        "Train a new driver",
+        "Train a driver",
         "it learns by trial and error",
         icon="train",
         current=lambda: w.training is not None,

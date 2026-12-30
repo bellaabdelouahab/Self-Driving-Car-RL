@@ -593,6 +593,12 @@ class Slider(Widget):
         # the knob's centre can reach both ends without poking out of the widget
         return Rect(r.x + r.w * 0.5 + knob, r.y, r.w * 0.5 - 2 * knob, r.h)
 
+    def set(self, value: float) -> None:
+        """Show another value, without reporting it."""
+        if abs(value - self.value) > 1e-9:
+            self.value = value
+            self.refresh()
+
     def press(self, x: float, y: float) -> None:
         self.drag(x, y)
 

@@ -72,7 +72,7 @@ def picking(w: Window) -> tuple[Column, Callable[[], None]]:
     def update() -> None:
         if picker.fill():
             w.menu_changed()
-        own = w.training is None and w.playback is None
+        own = w.playback is None and (w.training is None or w.train_tracks == "This one")
         picker.show(w.track_index if own else -1)
         look.set(THEMES.index(w.world.theme.name))
         obstacles.set(obstacle_index(w))

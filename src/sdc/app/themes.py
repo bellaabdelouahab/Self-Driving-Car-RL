@@ -22,6 +22,7 @@ from sdc.simulator.track import Track
 PIXEL = 0.025  # metres per pixel of the baked image
 MARGIN = 6.0  # metres of surroundings baked around the track
 FADE = 2.0  # metres over which the surroundings fade into the plain background
+MAX_SIDE = 8192  # pixels; many graphics cards take no bigger picture
 MAX_PIXELS = 9_000_000  # big drawn tracks get coarser pixels instead of a huge image
 KERB_RADIUS = 3.0  # kerbs where the bend's radius is below this many track widths
 KERB_MIN = 0.8  # metres: shorter kerb runs are dropped
@@ -236,7 +237,11 @@ def bake(
     walls = np.vstack([track.left_wall, track.right_wall])
     lo = walls.min(axis=0) - MARGIN
     hi = walls.max(axis=0) + MARGIN
-    px = max(PIXEL, math.sqrt(float(np.prod(hi - lo)) / max_pixels))
+    px = max(
+        PIXEL,
+        math.sqrt(float(np.prod(hi - lo)) / max_pixels),
+        float(np.max(hi - lo)) / (MAX_SIDE - 1),
+    )
     cols, rows = (int(v) for v in np.ceil((hi - lo) / px))
     shape = (rows, cols)
     ys = lo[1] + (np.arange(rows, dtype=np.float32) + 0.5) * px

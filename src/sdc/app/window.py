@@ -30,8 +30,9 @@ from sdc.app.live_training import STOP_WAIT, LocalTraining
 from sdc.app.loading import DriverLoader
 from sdc.app.menu import BottomMenu
 from sdc.app.panels import GOALS, all_tabs, controls
+from sdc.app.panels.train import TRAIN_STEPS
 from sdc.app.playback import Playback
-from sdc.app.scene import Scene
+from sdc.app.scene import Scene, Timeline
 from sdc.app.smooth_edges import SmoothEdges
 from sdc.app.themes import DEFAULT, get_theme
 from sdc.app.track_drawing import Stroke
@@ -46,9 +47,10 @@ from sdc.simulator.env import BatchedEnv
 from sdc.simulator.obstacles import ObstacleSettings
 from sdc.simulator.random_tracks import TrackPool
 from sdc.simulator.rewards import RewardWeights
+from sdc.simulator.settings import EnvSettings
 from sdc.simulator.track import Track
 from sdc.training.demos import DemoRecorder
-from sdc.training.library import RunInfo, list_runs, read_run
+from sdc.training.library import RunInfo, SavedTraining, list_runs, read_run, saved_trainings
 
 if TYPE_CHECKING:  # TensorFlow takes seconds to load; driving and drawing don't need it
     from sdc.drivers.base import Agent
@@ -58,6 +60,8 @@ FOLLOW_ZOOM = 4.0  # zoom used when following starts from further out
 CHASE_VIEW = 15.0  # metres of track the window's height shows when the chase view starts
 NO_LIMIT = 1e6  # seconds
 GOOD_TYRES = 1.1  # friction of the tyres on the car you drive
+RANDOM_TRACKS = 32  # how many a training makes for itself
+MOST_OWED = 3  # steps to catch up on; a computer that is slower than that runs slower
 MAX_STEP_TIME = 0.012  # seconds of stepping per tick at "max" speed, so the window stays smooth
 
 # what the Track panel can put on the road
@@ -98,7 +102,11 @@ class Window(pyglet.window.Window):
         self.train_tracks = "Random"  # see _practice_tracks
         self.new_track = "exam"  # when practice moves to another one, see TrainSettings
         self.train_together = False
+        self.train_slides = False  # do the tyres of the cars training slide?
         self.train_cars = train_settings.env.cars if train_settings else 16
+        self.train_steps = train_settings.transitions if train_settings else 1_000_000
+        self.saved = saved_trainings(runs_dir())
+        self.go_on_with: SavedTraining | None = None  # None: train a new driver
         self.train_shown: int | None = None  # how many of those to draw; None: all
         self.training: LocalTraining | None = None
         # other places cars can come from
@@ -111,10 +119,14 @@ class Window(pyglet.window.Window):
         self.keys = pyglet.window.key.KeyStateHandler()
         self.push_handlers(self.keys)
         self.steering, self.presses = Steering(), Presses()
+        self.drawn_at = 0.0
+        self.owed = 0.0  # seconds that have passed and still have to be driven
         self.sim_time = 0.0  # seconds driven here, for lap times
         self.lap_timer = LapTimer()
         self.camera = Camera(self.width, self.height)
         self.world = WorldView(env.car, get_theme(theme))
+        self.scene: Scene
+        self.timeline: Timeline
         self._start_here()
 
         self.draw_tool = DrawTool(self)
@@ -139,8 +151,8 @@ class Window(pyglet.window.Window):
             self.welcome, self.menu, self.draw_tool, CameraControls(self), Shortcuts(self)
         )
         self._layout_ui(rebuild=True)
-        pyglet.clock.schedule_interval(self.tick, env.agent_dt)
-        pyglet.clock.schedule_interval(self.animate, 1 / 60)
+        pyglet.clock.schedule_interval(self.run_steps, 1 / 120)
+        pyglet.clock.schedule_interval(self.read_keys, 1 / 60)
 
     # --- what the user can do: the welcome screen, and Watch, Drive and Train in the menu ---
 
@@ -222,7 +234,7 @@ class Window(pyglet.window.Window):
         self.env.tune(tuning)
         self.steering.top_speed = min(self.steering.top_speed, self.top_speed / 3.6)
         if self.training is not None:
-            self.training.set_top_speed(tuning.top_speed)
+            self.training.change_car(tuning, self.train_slides)
 
     @property
     def top_speed(self) -> float:
@@ -241,8 +253,16 @@ class Window(pyglet.window.Window):
         if kmh > self.top_speed:
             self.set_top_speed(kmh)
 
+    @property
+    def slides(self) -> bool:
+        return self.env.settings.drift if self.training is None else self.train_slides
+
     def set_drift(self, on: bool) -> None:
         """Tyres that slide, and a handbrake that locks the rear."""
+        if self.training is not None:
+            self.train_slides = on
+            self.training.change_car(self.tuning, on)
+            return
         self.env.settings = self.env.settings.replace(drift=on)
         self.env.car_drift[:] = on
 
@@ -264,13 +284,15 @@ class Window(pyglet.window.Window):
             self.playback.next_track()
             self._show(self.playback.scene())
         else:
-            self.show_track((self.track_index + 1) % len(self.tracks))
+            self.pick_track((self.track_index + 1) % len(self.tracks))
 
     def pick_track(self, index: int) -> None:
-        if self.training is not None:
-            self.track_status = "stop training to change the track"
-            return
+        """Drive on another track, or while training: practise on that one from now on."""
         self.track_status = ""
+        if self.training is not None:
+            self.track_index = index
+            self.practise_on("This one")
+            return
         self.stop_playback()
         self.show_track(index)
 
@@ -283,8 +305,7 @@ class Window(pyglet.window.Window):
     def generate_track(self) -> None:
         seed = int(time.time() * 1000) % 1_000_000
         self.tracks.append(TrackPool(1, seed=seed).tracks[0])
-        self.stop_playback()
-        self.show_track(len(self.tracks) - 1)
+        self.pick_track(len(self.tracks) - 1)
 
     def set_theme(self, name: str) -> None:
         self.world.theme = get_theme(name)
@@ -296,9 +317,6 @@ class Window(pyglet.window.Window):
             self._rebuild_env(obstacles=OBSTACLE_KINDS[kind])
 
     def start_drawing(self, stroke: Stroke | None = None) -> None:
-        if self.training is not None:
-            self.track_status = "stop training to draw"
-            return
         self.stop_playback()
         self.camera.following = False
         self.draw_tool.start(stroke)
@@ -333,7 +351,7 @@ class Window(pyglet.window.Window):
         spec.save(ensure_dir(tracks_dir()) / f"{name}.track.json")
         self.draw_tool.stop()
         self.tracks.append(track)
-        self.show_track(len(self.tracks) - 1)
+        self.pick_track(len(self.tracks) - 1)
         kind = "loop" if spec.closed else "open track"
         self.track_status = f"saved {kind} {name}, {track.length:.0f} m"
 
@@ -416,13 +434,43 @@ class Window(pyglet.window.Window):
             name = self.training.folder.name
             self.training.ended = f"{name}: stopped without saving the last minutes"
 
+    def choose_training(self, saved: SavedTraining | None) -> None:
+        """What Start does: go on with a saved training, or begin a new one."""
+        self.go_on_with, self.train_status = saved, ""
+        if saved is not None:
+            goal = saved.settings["transitions"]
+            longer = [n for n in TRAIN_STEPS if n > saved.steps]
+            self.train_steps = goal if goal > saved.steps else longer[0]
+
+    def _continue_training(self, saved: SavedTraining) -> None:
+        """With its own goal, cars and tracks, and the car it was learning to drive."""
+        if self.train_steps <= saved.steps:
+            self.train_status = f"it has done {saved.steps:,} steps: train for longer"
+            return
+        self.set_human(False)
+        self.stop_playback()
+        self.set_tuning(Tuning(**saved.tuning))
+        s = saved.settings
+        self.train_slides, self.new_track = s["env"]["drift"], s.get("new_track", "exam")
+        self.train_tracks = "Both" if s["track_files"] else "Random"
+        if s["train_tracks"] == 0:
+            self.train_tracks = "Mine"
+            if len(s["track_files"]) == 1:
+                self.train_tracks = "This one"
+        self._follow_new_training(
+            LocalTraining(saved.folder, None, self.speed, {"transitions": self.train_steps})
+        )
+
     def _start_training(self) -> None:
+        if self.go_on_with is not None:
+            self._continue_training(self.go_on_with)
+            return
         goal: dict[str, Any] = {"rewards": self.goal, "cars": self.train_cars}
         if self.goal.drift:
             goal["drift"] = True
         if self.train_together:
             goal |= {"random_start": False, "both_directions": False}
-        changes: dict[str, Any] = {"env": goal}
+        changes: dict[str, Any] = {"env": goal, "transitions": self.train_steps}
         folder = runs_dir() / time.strftime("trained-%Y%m%d-%H%M%S")
         tracks = self._practice_tracks(folder)
         if tracks is None:
@@ -431,18 +479,29 @@ class Window(pyglet.window.Window):
         changes |= tracks
         self.set_human(False)
         self.stop_playback()
-        self.training = LocalTraining(
-            folder, self.train_settings, self.speed, changes, self.tuning.top_speed
-        )
-        self.training.pause(self.paused)
+        training = LocalTraining(folder, self.train_settings, self.speed, changes)
+        base = self.train_settings.env if self.train_settings else EnvSettings()
+        self.train_slides = bool(self.goal.drift) or base.drift
+        training.change_car(self.tuning, self.train_slides)
+        self._follow_new_training(training)
+
+    def _follow_new_training(self, training: LocalTraining) -> None:
+        self.training = training
+        training.pause(self.paused)
         self.train_status = ""
         self._layout_ui()  # the bar at the top makes room for the card
         self.train_card.build(self.ui_batch, None)
 
     def _practice_tracks(self, folder: Path) -> dict[str, Any] | None:
         """The settings for the tracks picked in Train; None if there are none of yours."""
+        base = self.train_settings
+        own: dict[str, Any] = {
+            "train_tracks": (base.train_tracks if base else 0) or RANDOM_TRACKS,
+            "track_files": base.track_files if base else (),
+            "new_track": self.new_track,
+        }
         if self.train_tracks == "Random":
-            return {"new_track": self.new_track}
+            return own
         if self.train_tracks == "This one":
             path = ensure_dir(folder) / "practice.track.json"
             self.tracks[self.track_index].spec.save(path)
@@ -450,30 +509,68 @@ class Window(pyglet.window.Window):
         names = tuple(p.name.removesuffix(".track.json") for p in saved_track_files())
         if not names:
             return None
-        changes: dict[str, Any] = {"track_files": names, "new_track": self.new_track}
-        return changes | ({"train_tracks": 0} if self.train_tracks == "Mine" else {})
+        own["track_files"] = names
+        return own | ({"train_tracks": 0} if self.train_tracks == "Mine" else {})
+
+    def practise_on(self, tracks: str, new_track: str | None = None) -> None:
+        """What to train on, also for a training that has already started."""
+        self.train_tracks, self.new_track = tracks, new_track or self.new_track
+        self.train_status = ""
+        if self.training is None:
+            return
+        changes = self._practice_tracks(self.training.folder)
+        if changes is None:
+            self.train_status = "no saved tracks yet: draw one in Track"
+            return
+        self.training.practise_on(changes)
+        self.track_status = "moving the cars there" + (" once you unpause" * self.paused)
+
+    def set_train_steps(self, steps: int) -> None:
+        self.train_steps = steps
+        if self.training is not None:
+            self.training.train_for(steps)
+
+    def keep_this_track(self) -> None:
+        """Practise only on the track the training is on now, and add it to yours."""
+        ids = [t.spec.id for t in self.tracks]
+        track = self.scene.track
+        if track.spec.id not in ids:
+            self.tracks.append(track)
+            ids.append(track.spec.id)
+        self.pick_track(ids.index(track.spec.id))
 
     def _follow_training(self) -> None:
         assert self.training is not None
+        before = self.scene
         for kind, data in self.training.read():
             if kind == "start":
-                self.scene.angles, self.scene.mount = data["angles"], data["mount"]
+                self.scene = replace(self.scene, angles=data["angles"], mount=data["mount"])
             elif kind == "track":
-                self.scene.track = Track(data["spec"])
+                self.scene = replace(self.scene, track=Track(data["spec"]))
                 self._show_track()
-                self.fit()
+                self.track_status = ""
+                if not self.draw_tool.active:
+                    self.fit()
             elif kind == "frame":
                 cars = ("x", "y", "yaw", "vx", "scan", "laps")
-                self.scene.update({name: data[name][: self.train_shown] for name in cars})
+                frame = {name: data[name][: self.train_shown] for name in cars}
+                self.scene = self.scene.moved(frame)
+        if self.scene is not before:
+            now = time.perf_counter()
+            self.timeline.add(self.scene, now - self.owed, now)
         if not self.training.alive:
             self._end_training(self.training)
 
     def _end_training(self, training: LocalTraining) -> None:
         self.training = None
-        self.train_status = training.ended
         self.train_card.delete()
+        self.track_status = ""
+        self.saved = saved_trainings(runs_dir())
+        stopped = [s for s in self.saved if s.folder == training.folder and training.stop_asked]
+        self.choose_training(stopped[0] if stopped else None)
+        self.train_status = training.ended
         self._layout_ui()
-        self._show(Scene.from_env(self.env, np.zeros(self.env.n)))
+        self._start_here()
         if (training.folder / "best.keras").exists():  # let the new driver show what it can do
             self.pick_driver(read_run(training.folder))
 
@@ -543,7 +640,16 @@ class Window(pyglet.window.Window):
         self._forget(done)
         self.scene = Scene.from_env(env, np.where(done, 0.0, env.travelled / env.track.length))
 
-    def tick(self, dt: float) -> None:
+    def run_steps(self, dt: float) -> None:
+        """Every step that is due. A timer of 20 a second would lose the ones that a slow frame
+        holds up, and the cars would stop for a moment each time."""
+        step = self.env.agent_dt
+        self.owed = min(self.owed + dt, MOST_OWED * step)
+        while self.owed >= step:
+            self.owed -= step
+            self.tick()
+
+    def tick(self) -> None:
         """20 times a second."""
         self._take_driver()
         if self.training is not None:
@@ -551,7 +657,7 @@ class Window(pyglet.window.Window):
             return
         if self.paused or self.draw_tool.active:
             return
-        self.before, self.stepped_at = self.scene, time.perf_counter()
+        started = time.perf_counter()
         if self.playback is not None:
             self.playback.advance(self.speed or 4)
             self.scene = self.playback.scene()
@@ -559,8 +665,9 @@ class Window(pyglet.window.Window):
             for _ in range(self.speed):
                 self.step()
         else:
-            while time.perf_counter() - self.stepped_at < MAX_STEP_TIME:
+            while time.perf_counter() - started < MAX_STEP_TIME:
                 self.step()
+        self.timeline.add(self.scene, started - self.owed, started)
 
     # --- camera ---
 
@@ -586,10 +693,15 @@ class Window(pyglet.window.Window):
         else:
             self.camera.angle = 0.0
 
-    def animate(self, dt: float) -> None:
-        """60 times a second: the camera glides after the car, and the keys are read."""
+    def read_keys(self, dt: float) -> None:
+        """60 times a second."""
         self.presses.add(self._pressed(), dt)
-        sc = self.shown()
+
+    def _move_camera(self, sc: Scene) -> None:
+        """Glide after the watched car. Only when drawing, and with the scene that is drawn: at
+        any other moment the car is somewhere else, and it would jump on the screen."""
+        now = time.perf_counter()
+        dt, self.drawn_at = min(now - self.drawn_at, 0.1), now
         i = min(self.focus, sc.n - 1)
         car = np.array([sc.x[i], sc.y[i]])
         self.camera.follow(car, dt)
@@ -599,8 +711,8 @@ class Window(pyglet.window.Window):
 
     def _show(self, scene: Scene) -> None:
         """Show other cars, on their track."""
-        self.scene = self.before = scene
-        self.stepped_at = time.perf_counter()
+        self.scene = scene
+        self.timeline = Timeline(scene, self.env.agent_dt)
         self.focus = min(self.focus, scene.n - 1)
         self._show_track()
         self.fit()
@@ -611,11 +723,8 @@ class Window(pyglet.window.Window):
         self.world.use_track(self.scene.track, self.env.patches if here else np.zeros((0, 4)))
 
     def shown(self) -> Scene:
-        """Where to draw the cars right now: between the last two steps."""
-        if self.training is not None:
-            return self.scene
-        t = (time.perf_counter() - self.stepped_at) / self.env.agent_dt
-        return self.scene.since(self.before, t)
+        """Where to draw the cars right now: somewhere between the last steps."""
+        return self.timeline.at(time.perf_counter())
 
     def on_draw(self) -> None:
         with self.smooth_edges.drawing(*self.get_framebuffer_size()):
@@ -629,9 +738,11 @@ class Window(pyglet.window.Window):
             self.view = Mat4()
         else:
             here = self.training is None and self.playback is None
-            self.focus = min(self.focus, self.scene.n - 1)
+            sc = self.shown()
+            self.focus = min(self.focus, sc.n - 1)
+            self._move_camera(sc)
             env = self.env if here else None
-            self.world.draw(self, self.shown(), self.focus, self.camera, env)
+            self.world.draw(self, sc, self.focus, self.camera, env)
         self._show_cards()
         self.menu.update()
         self.ui_batch.draw()
@@ -702,12 +813,6 @@ class Window(pyglet.window.Window):
 
     def on_key_press(self, symbol: int, modifiers: int) -> None:
         self.router.dispatch("on_key_press", symbol, modifiers)
-
-    def on_text(self, text: str) -> None:
-        self.router.dispatch("on_text", text)
-
-    def on_text_motion(self, motion: int) -> None:
-        self.router.dispatch("on_text_motion", motion)
 
     def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> None:
         self.router.dispatch("on_mouse_press", x, y, button, modifiers)

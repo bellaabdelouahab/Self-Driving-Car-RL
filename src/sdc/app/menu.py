@@ -13,13 +13,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sdc.app.fields import DropList, NumberBox, Pick
+from sdc.app.fields import DropList, Pick
 from sdc.app.layout import Box, Panel
 from sdc.app.widgets import GAP, PAD, ROW, PickButton, Rect, TabButton, Widget
 
-# pyglet.window.key._1, H, ESCAPE, BACKSPACE, TAB, RETURN and the number pad's ENTER
-KEY_1, KEY_H, KEY_ESCAPE, KEY_BACKSPACE = 0x31, 0x68, 0xFF1B, 0xFF08
-KEYS_DONE = (0xFF09, 0xFF0D, 0xFF8D)
+KEY_1, KEY_H, KEY_ESCAPE = 0x31, 0x68, 0xFF1B  # pyglet.window.key._1, H and ESCAPE
 PANEL_MIN_WIDTH, PANEL_TALLEST = 300, 520  # points; what doesn't fit scrolls
 ON_TOP = 100  # drawing order of a drop-down list
 APART = 28  # points
@@ -125,11 +123,10 @@ class BottomMenu:
         # e.g. the track tools while drawing
         self.pinned: Callable[[], bool] = lambda: False
         self.list: DropList | None = None  # the one that is open
-        self.typing: NumberBox | None = None  # where the keys go
         self.batch: Any = None
         self.group: Any = None
 
-    # --- a drop-down list, and typing ---
+    # --- a drop-down list ---
 
     def drop_list(self, pick: Pick) -> None:
         def picked(index: int) -> None:
@@ -150,11 +147,6 @@ class BottomMenu:
             self.list.pick.set_busy(False)
             self.list.delete()
         self.list = None
-
-    def stop_typing(self, keep: bool = True) -> None:
-        box, self.typing = self.typing, None
-        if box is not None:
-            box.finish(keep)
 
     def _button(self, i: int, tab: Tab) -> TabButton:
         def click() -> None:
@@ -182,7 +174,6 @@ class BottomMenu:
             self.toggle(self.index(name))
 
     def toggle(self, index: int) -> None:
-        self.stop_typing()
         if self.panel is not None:
             self.panel.delete()
         self.open = None if self.open == index else index
@@ -270,21 +261,7 @@ class BottomMenu:
 
     # --- input layer ---
 
-    def on_text(self, text: str) -> bool:
-        if self.typing is not None:
-            self.typing.type(text)
-        return self.typing is not None
-
-    def on_text_motion(self, motion: int) -> bool:
-        if self.typing is not None and motion == KEY_BACKSPACE:
-            self.typing.erase()
-        return self.typing is not None
-
     def on_key_press(self, symbol: int, modifiers: int) -> bool:
-        if self.typing is not None:  # every key is for the box
-            if symbol in KEYS_DONE or symbol == KEY_ESCAPE:
-                self.stop_typing(keep=symbol != KEY_ESCAPE)
-            return True
         if symbol == KEY_ESCAPE and self.list is not None:
             self.close_list()
             return True
@@ -332,7 +309,6 @@ class BottomMenu:
         return True  # a scroll over a panel never zooms the world behind it
 
     def on_mouse_press(self, x: float, y: float, button: int, modifiers: int) -> bool:
-        self.stop_typing()
         if self.list is not None and not self.list.rect.contains(x, y):
             self.close_list()  # that's all this click does
             return True
@@ -345,9 +321,6 @@ class BottomMenu:
                     self.pressed.press(x, y)
                     if isinstance(self.pressed, Pick):
                         self.drop_list(self.pressed)
-                    elif isinstance(self.pressed, NumberBox):
-                        self.typing = self.pressed
-                        self.typing.begin()
                 return True
         if panel is not None and not self.pinned():
             self.close()  # a click outside closes the panel, and that's all it does

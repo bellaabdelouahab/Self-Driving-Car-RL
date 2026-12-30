@@ -5,10 +5,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sdc.app.fields import NumberBox, Pick
+from sdc.app.fields import Pick
 from sdc.app.layout import Column
 from sdc.app.menu import Tab
-from sdc.app.panels.common import FASTEST, SLOWEST, more, note, sync
+from sdc.app.panels.common import more, note, speed_slider, sync
 from sdc.app.widgets import BigButton, Slider, Toggle
 
 if TYPE_CHECKING:
@@ -28,7 +28,7 @@ def drive_tab(w: Window) -> Tab:
         steering.pedal_speed = value
 
     mine = steering.top_speed * 3.6
-    top = NumberBox("Top speed", SLOWEST, FASTEST, mine, w.set_your_top_speed, "km/h")
+    top = speed_slider(mine, w.set_your_top_speed)
     cars = ["Good tyres", "Like the AI's"]  # slippery, and things break
     car = Pick("Your car", cars, 0 if steering.good_car else 1, lambda i: w.set_good_car(i == 0))
     start = BigButton("Stop driving", lambda: w.set_human(not w.human))

@@ -4,6 +4,7 @@ or from frames a training process sends, and the drawing code doesn't care which
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
 from typing import Any
 
 import numpy as np
@@ -74,6 +75,12 @@ class Scene:
         ends = origin + self.scan[i][:, None] * np.column_stack([np.cos(angles), np.sin(angles)])
         return origin, ends
 
+    def moved(self, frame: dict[str, Any]) -> Scene:
+        """The same track and beams, with the cars where a training frame has them."""
+        after = replace(self)
+        after.update(frame)
+        return after
+
     def since(self, before: Scene, t: float) -> Scene:
         """This scene drawn a fraction t of the way from `before`, so the cars glide at the
         screen's frame rate instead of jumping once per sim step. A car that moved further
@@ -93,3 +100,28 @@ class Scene:
             vx=before.vx + lerp * (self.vx - before.vx),
             scan=before.scan + lerp[:, None] * (self.scan - before.scan),
         )
+
+
+class Timeline:
+    """The last few scenes and when each was due.
+
+    A step can only run between two frames, so it comes a little after it was due, and never
+    equally much. Everything is shown that much later, so the cars move at a steady pace."""
+
+    LATE = 0.02  # seconds, to begin with
+
+    def __init__(self, scene: Scene, step: float) -> None:
+        self.step = step  # seconds between two scenes
+        self.late = self.LATE
+        self.scenes = [(0.0, scene)]
+
+    def add(self, scene: Scene, due: float, now: float) -> None:
+        self.late = min(max(now - due, self.late * 0.99), self.step)
+        self.scenes = [*self.scenes[-3:], (due, scene)]
+
+    def at(self, now: float) -> Scene:
+        now -= self.late
+        for (_, before), (due, scene) in reversed(list(pairwise(self.scenes))):
+            if now >= due:
+                return scene.since(before, (now - due) / self.step)
+        return self.scenes[0][1]

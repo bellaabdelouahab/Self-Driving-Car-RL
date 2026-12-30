@@ -2,10 +2,10 @@ import numpy as np
 import pytest
 
 from sdc.app.clicks import InputRouter
-from sdc.app.fields import NumberBox, Pick
+from sdc.app.fields import Pick
 from sdc.app.hud import LapTimer, lap_time
 from sdc.app.layout import Collapsible, Column, Row, Switch
-from sdc.app.menu import KEY_1, KEY_BACKSPACE, KEY_ESCAPE, KEY_H, KEYS_DONE, BottomMenu, Tab
+from sdc.app.menu import KEY_1, KEY_ESCAPE, KEY_H, BottomMenu, Tab
 from sdc.app.panels import GOALS
 from sdc.app.scrolling import ScrollBox
 from sdc.app.welcome import Welcome
@@ -223,28 +223,6 @@ def test_a_click_beside_a_drop_down_only_closes_the_list():
     click(menu, pick.box())
     menu.on_key_press(KEY_ESCAPE, 0)
     assert menu.list is None and menu.panel is not None
-
-
-def test_a_number_can_be_typed():
-    seen = []
-    cars = NumberBox("Cars", 1, 256, 16, seen.append)
-    menu = open_menu(cars)
-    click(menu, cars.box())
-    assert menu.on_key_press(KEY_1, 0) and menu.panel is not None  # not the first tab's key now
-    menu.on_text("1x2")
-    menu.on_text_motion(KEY_BACKSPACE)
-    menu.on_text("00")
-    menu.on_key_press(KEYS_DONE[1], 0)
-    assert seen == [100] and cars.shown() == "100"
-    click(menu, cars.box())
-    menu.on_text("999")
-    menu.close()  # leaving it keeps what was typed, as far as it goes
-    assert seen == [100, 256]
-    menu.toggle(0)
-    click(menu, cars.box())
-    menu.on_text("7")
-    menu.on_key_press(KEY_ESCAPE, 0)
-    assert seen == [100, 256] and cars.shown() == "256"
 
 
 def test_collapsible_grows_and_hides_its_body():

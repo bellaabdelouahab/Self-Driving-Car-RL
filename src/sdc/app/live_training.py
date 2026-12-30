@@ -2,7 +2,8 @@
 
 The trainer runs in a spawned process and reports through a queue: logs, evaluations, the
 track it's on and sampled car positions. The window drains the queue every frame and only
-draws. Speed, pause and stop go the other way through shared values.
+draws. Speed, pause and stop go the other way through shared values, changes to the car and the
+tracks through a second queue.
 
 The child is spawned, so it re-imports the parent's main script: a script that starts training
 has to keep its window imports under `if __name__ == "__main__"` (`sdc view` does).
@@ -19,9 +20,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from sdc.simulator.car_condition import Tuning
     from sdc.training.settings import TrainSettings
+    from sdc.training.trainer import Change
 
 STOP_WAIT = 60.0  # seconds a stopping run gets to save before it's killed
+
+FOREVER = 10**12  # steps: train until someone stops it
 
 Message = tuple[str, dict[str, Any]]
 
@@ -32,7 +37,7 @@ def _work(
     overrides: dict[str, Any],
     messages: Any,
     speed: Any,
-    top_speed: Any,
+    wishes: Any,
     paused: Any,
     stopping: Any,
 ) -> None:
@@ -46,20 +51,36 @@ def _work(
             time.sleep(0.05)
         return float(speed.value)
 
+    def changes() -> list[Change]:
+        return waiting(wishes)
+
     try:
         from sdc.training.settings import TrainSettings
         from sdc.training.trainer import Trainer
 
-        base = TrainSettings.from_dict(settings) if settings else TrainSettings()
-        env = overrides.pop("env", None)  # changes to the env settings, e.g. the rewards
-        if env:
-            base = base.replace(env=base.env.replace(**env))
-        trainer = Trainer(Path(folder), base.replace(**overrides) if overrides else base)
-        trainer.run(
-            stop=stopping.is_set, report=report, pace=pace, top_speed=lambda: top_speed.value
-        )
+        if (Path(folder) / "settings.json").exists():  # go on with that one
+            trainer = Trainer(Path(folder))
+            trainer.keep_settings(**overrides)
+        else:
+            base = TrainSettings.from_dict(settings) if settings else TrainSettings()
+            env = overrides.pop("env", None)  # changes to the env settings, e.g. the rewards
+            if env:
+                base = base.replace(env=base.env.replace(**env))
+            trainer = Trainer(Path(folder), base.replace(**overrides) if overrides else base)
+        trainer.run(stop=stopping.is_set, report=report, pace=pace, changes=changes)
     except Exception as e:
         report("error", {"message": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()})
+
+
+def waiting(messages: Any, limit: int = 500) -> list[Any]:
+    """What is in a queue, oldest first, without blocking."""
+    out: list[Any] = []
+    for _ in range(limit):
+        try:
+            out.append(messages.get_nowait())
+        except queue.Empty:
+            break
+    return out
 
 
 class LocalTraining:
@@ -69,15 +90,16 @@ class LocalTraining:
         settings: TrainSettings | None = None,
         speed: float = 1.0,
         overrides: dict[str, Any] | None = None,
-        top_speed: float = 1.0,
     ) -> None:
         """`overrides` change fields of the settings in the child, so the window never has to
-        import the trainer (and TensorFlow) just to build them."""
+        import the trainer (and TensorFlow) just to build them. If `folder` already holds a run,
+        that run goes on, with its own settings and the `overrides`."""
         self.folder = folder
         ctx = mp.get_context("spawn")  # a clean interpreter: no window, no GL in the child
         self.messages: Any = ctx.Queue(maxsize=512)
         self.speed: Any = ctx.Value("d", speed)
-        self.top_speed: Any = ctx.Value("d", top_speed)  # of the car, times its own
+        self.wishes: Any = ctx.Queue()
+        self.wishes.cancel_join_thread()  # a child that has quit reads no more of them
         self.paused: Any = ctx.Event()
         self.stopping: Any = ctx.Event()
         args = (
@@ -86,7 +108,7 @@ class LocalTraining:
             overrides or {},
             self.messages,
             self.speed,
-            self.top_speed,
+            self.wishes,
             self.paused,
             self.stopping,
         )
@@ -104,13 +126,7 @@ class LocalTraining:
 
     def poll(self, limit: int = 500) -> list[Message]:
         """Messages waiting in the queue, oldest first, without blocking."""
-        out: list[Message] = []
-        for _ in range(limit):
-            try:
-                out.append(self.messages.get_nowait())
-            except queue.Empty:
-                break
-        return out
+        return waiting(self.messages, limit)
 
     def read(self) -> list[Message]:
         """What happened since the last time. Call this every frame."""
@@ -118,6 +134,8 @@ class LocalTraining:
         for kind, data in news:
             if kind == "start":
                 self.phase, self.numbers["goal"] = "learning", data["goal"]
+            elif kind == "goal":
+                self.numbers["goal"] = data["goal"]
             elif kind == "frame":
                 for name in ("transitions", "episodes", "epsilon"):
                     self.numbers[name] = data[name]
@@ -144,21 +162,30 @@ class LocalTraining:
             value = self.numbers.get(name)
             return "-" if value in (None, "") else form.format(value)
 
-        goal = self.numbers.get("goal")
-        done = f"{self.numbers.get('transitions', 0) / goal:.0%}" if goal else "-"
+        goal, steps = self.numbers.get("goal"), show("transitions", "{:,}")
+        if goal and goal < FOREVER and steps != "-":
+            steps += f"  ({self.numbers['transitions'] / goal:.0%})"
         return [
-            ("Done", done),
-            ("Practice drives", show("episodes", "{:,}")),
-            ("Laps per drive", show("laps", "{:.1f}")),
-            ("Best test drive", show("best", "{:.1f} laps")),
-            ("Trying new things", show("epsilon", "{:.0%}")),
+            ("Steps", steps),
+            ("Episodes", show("episodes", "{:,}")),
+            ("Laps per episode", show("laps", "{:.1f}")),
+            ("Best test", show("best", "{:.1f} laps")),
+            ("Exploration", show("epsilon", "{:.0%}")),
         ]
 
     def set_speed(self, speed: float) -> None:
         self.speed.value = speed
 
-    def set_top_speed(self, factor: float) -> None:
-        self.top_speed.value = factor
+    def change_car(self, tuning: Tuning, slides: bool) -> None:
+        self.wishes.put(("car", (tuning, slides)))
+
+    def practise_on(self, tracks: dict[str, Any]) -> None:
+        """`tracks`: the TrainSettings fields that say which."""
+        self.wishes.put(("tracks", tracks))
+
+    def train_for(self, steps: int) -> None:
+        """It stops, and saves, after this many steps from its start."""
+        self.wishes.put(("steps", steps))
 
     def pause(self, on: bool) -> None:
         if on:

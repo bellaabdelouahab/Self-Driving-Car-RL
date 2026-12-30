@@ -1,14 +1,17 @@
 import time
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from sdc.app.live_training import LocalTraining
-from sdc.app.scene import Scene
+from sdc.app.scene import Scene, Timeline
 from sdc.simulator.car import Car
+from sdc.simulator.car_condition import Tuning
 from sdc.simulator.env import BatchedEnv
 from sdc.simulator.random_tracks import TrackPool
 from sdc.simulator.settings import EnvSettings
+from sdc.training.library import saved_trainings
 from sdc.training.trainer import Throttle, Trainer
 from test_ddqn import tiny_run
 
@@ -181,6 +184,81 @@ def test_practice_moves_on_once_the_driver_can_lap_the_track(tmp_path):
 
     trainer.run(stop=lambda: len(seen) >= 2 or trainer.transitions > 3000, report=report)
     assert len(seen) == 2 and seen[0] != seen[1]
+
+
+def test_cars_move_steadily_when_the_steps_come_late():
+    env = BatchedEnv(Car.builtin(), TrackPool(1, seed=2).tracks[0], EnvSettings(cars=1), seed=0)
+    env.reset()
+    first = Scene.from_env(env, np.zeros(1))
+    line, shown = Timeline(first, 0.05), []
+    late = [0.0, 0.015, 0.002, 0.012, 0.0, 0.018, 0.004, 0.01]
+    steps = [(100 + 0.05 * k, replace(first, x=first.x + 0.2 * k)) for k in range(40)]
+    for now in np.arange(100.5, 101.8, 1 / 60):
+        while steps and steps[0][0] + late[len(steps) % 8] <= now:
+            due, scene = steps.pop(0)
+            line.add(scene, due, now)
+        shown.append(line.at(now).x[0])
+    pace = np.diff(shown) * 60  # 0.2 m per step is 4 m/s
+    assert pace[5:].min() > 3.5 and pace[5:].max() < 4.5
+
+
+def test_the_track_and_the_car_can_change_while_it_trains(tmp_path):
+    trainer = Trainer(tmp_path / "run", tiny_run(transitions=10**6))
+    mine = TrackPool(1, seed=77).tracks[0].spec
+    mine.save(tmp_path / "mine.track.json")
+    slippery = Tuning(grip=0.6, power=0.8)
+    todo = [
+        [("car", (slippery, True)), ("steps", 1500)],
+        [("tracks", {"train_tracks": 0, "track_files": (str(tmp_path / "mine.track.json"),)})],
+    ]
+    seen = []
+
+    def report(kind, data):
+        if kind == "track":
+            seen.append(data["spec"].id)
+
+    trainer.run(
+        report=report,
+        changes=lambda: todo.pop(0) if todo else [],
+    )
+    assert len(seen) == 2 and seen[1] == mine.id  # there at once, and it stays there
+    assert trainer.env.condition.tuning == slippery and trainer.env.car_drift.all()
+    again = Trainer(tmp_path / "run")  # and a resumed run goes on like that
+    assert again.settings.env.drift and [t.spec.id for t in again.pool.tracks] == [mine.id]
+
+
+def test_a_resumed_training_is_the_one_that_was_stopped(tmp_path):
+    folder = tmp_path / "run"
+    trainer = Trainer(folder, tiny_run(transitions=1600))
+    worn = Tuning(grip=0.7, power=0.9)
+    trainer.run(changes=lambda: [("car", (worn, False))])
+    (saved,) = saved_trainings(tmp_path)
+    assert saved.steps == trainer.transitions and saved.tuning["grip"] == 0.7
+    (folder / "eval.csv").open("a").write("999999" + ",0" * 8 + "\n")  # driven after the save
+    again = Trainer(folder)
+    assert again.env.condition.tuning == worn and again.best == trainer.best
+    assert "999999" not in (folder / "eval.csv").read_text()
+    obs, context = again.env.reset(), again.env.context
+    actions: list[np.ndarray] = []
+    for agent in (trainer.agent, again.agent):
+        actions.append(agent.choose_action(obs, context, deterministic=True))
+    assert np.array_equal(*actions)
+    old, new = trainer.agent.replay, again.agent.replay
+    assert new.size == old.size and np.array_equal(new.obs[: new.size], old.obs[: old.size])
+    again.keep_settings(transitions=2400)
+    again.run()
+    assert again.transitions >= 2400 and again.agent.updates > trainer.agent.updates
+
+
+def test_the_best_driver_is_the_best_with_the_car_as_it_is_now(tmp_path):
+    trainer = Trainer(tmp_path / "run", tiny_run(transitions=10**6))
+    trainer._evaluate()
+    trainer.best = 1000.0  # a great score, with the car as built
+    trainer._evaluate()
+    assert trainer.best == 1000
+    trainer._change_car(Tuning(power=0.5), False)
+    trainer._evaluate()
+    assert trainer.best < 1000
 
 
 def test_the_beams_on_screen_hold_still_while_the_car_does():
