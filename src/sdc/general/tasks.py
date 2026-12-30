@@ -140,6 +140,53 @@ class Drone(Simple):
         return (where, speed, tilt, turning, target, wind), reward, failed
 
 
+class Ice(Simple):
+    """A small car on a winding road, with a grip it can't sense. Leaving the road ends the try.
+    What makes the big simulator hard, in a task that trains in minutes on a laptop."""
+
+    senses, actions, max_steps = 10, 2, 300
+    half_width, top_speed = 4.0, 25.0
+    looks_at = jnp.array([0.0, 6.0, 14.0, 26.0, 42.0])  # metres ahead
+
+    def begin(self, key: jax.Array) -> Any:
+        k1, k2, k3 = jax.random.split(key, 3)
+        phases = jax.random.uniform(k1, (3,), maxval=2 * math.pi)
+        grip = jax.random.uniform(k2, (), minval=0.25, maxval=1.0)
+        speed = jax.random.uniform(k3, (), minval=3.0, maxval=10.0)
+        zero = jnp.zeros(())
+        return zero, zero, zero, speed, zero, phases, grip  # along, across, heading, speeds
+
+    def bend(self, phases: jax.Array, along: jax.Array) -> jax.Array:
+        lengths = jnp.array([110.0, 61.0, 37.0])
+        waves = jnp.sin(2 * math.pi * along[..., None] / lengths + phases)
+        return (waves * jnp.array([0.02, 0.025, 0.015])).sum(-1)
+
+    def look(self, s: Any) -> jax.Array:
+        along, across, heading, speed, slide, phases, _ = s
+        car = jnp.array([across, jnp.sin(heading), jnp.cos(heading), speed, slide])
+        return jnp.concatenate([car, self.bend(phases, along + self.looks_at)])
+
+    def move(self, s: Any, action: jax.Array) -> tuple[Any, jax.Array, jax.Array]:
+        along, across, heading, speed, slide, phases, grip = s
+        dt, most = 0.05, 9.81 * grip
+        turn = action[0] * jnp.minimum(speed / 6, 2.0)
+        push = jnp.clip(jnp.where(action[1] > 0, 5.0, 9.0) * action[1], -most, most)
+        # the tyres stop the car from sliding, with the grip that gas and brake leave them
+        side = jnp.sqrt(jnp.maximum(most**2 - push**2, 0.0))
+        hold = jnp.clip(turn * speed - slide / dt, -side, side)
+        new_speed = jnp.clip(speed + (push + turn * slide) * dt, 0.0, self.top_speed)
+        slide = slide + (hold - turn * speed) * dt
+        speed = new_speed
+        bend = self.bend(phases, along)
+        onward = (speed * jnp.cos(heading) - slide * jnp.sin(heading)) / (1 - across * bend)
+        across = across + (speed * jnp.sin(heading) + slide * jnp.cos(heading)) * dt
+        heading = heading + (turn - bend * onward) * dt
+        failed = (jnp.abs(across) > self.half_width) | (jnp.cos(heading) < 0)
+        reward = onward * dt / 10 - 2.0 * failed
+        state = along + onward * dt, across, heading, speed, slide, phases, grip
+        return state, reward, failed
+
+
 class Cars:
     """This project's car as a task: `GpuEnv` with its points added up. With `told`, it also senses
     its real grip and faults, only to measure what knowing them is worth."""
