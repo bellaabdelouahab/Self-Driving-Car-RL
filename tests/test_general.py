@@ -7,6 +7,7 @@ jnp = pytest.importorskip("jax.numpy")
 from sdc.drivers.sac import SACSettings  # noqa: E402
 from sdc.general import tasks  # noqa: E402
 from sdc.general.learner import Learner, LearnerSettings, Seen  # noqa: E402
+from sdc.general.memory import Memory  # noqa: E402
 from sdc.gpu.env import GpuEnv  # noqa: E402
 from sdc.gpu.sac import SAC, Batch, share_out  # noqa: E402
 from sdc.simulator.car import Car  # noqa: E402
@@ -92,7 +93,8 @@ def test_the_memory_in_a_batch_is_the_one_it_had_while_playing() -> None:
     r = {k: v[:14].swapaxes(0, 1) for k, v in c["replay"].items()}
     now = (c["lstm"], c["lstm_opt"])
     x, x_next = Seen.scale(seen, r["x"][:, :, 0]), Seen.scale(seen, r["x_next"])
-    _, h, h_next = learner.memory.learn(now, (r["h"][:, 0], r["c"][:, 0]), x, x_next, r["first"], 0)
+    first = (r["h"][:, 0], r["c"][:, 0])
+    _, h, h_next = learner.memory.learn(now, first, {**r, "x": x, "x_next": x_next}, 0)
     # what it held before a step is what it held after the one before, unless a try began
     kept = ~np.asarray(r["first"][:, 1:])
     assert not kept.all()
@@ -163,3 +165,36 @@ def test_a_saved_player_plays_the_same_again(tmp_path) -> None:
         Learner(tasks.BlindPendulum(8), REMEMBERS.replace(hidden=(8,))).load(
             tmp_path / "player.npz"
         )
+
+
+def test_the_model_of_the_world_learns_what_actions_lead_to() -> None:
+    """A dot moved by each action, paid for where it is: after some lessons it guesses both, five
+    steps ahead, and is not misled by the start of the next try."""
+    model = Memory(2, 1, 32, ahead=5)
+    c = model.start(jax.random.key(0), 1)
+    now, learn = (c["lstm"], c["lstm_opt"]), jax.jit(model.learn, static_argnums=3)
+
+    def stretches(key):
+        action = jax.random.uniform(key, (64, 12, 1), minval=-1, maxval=1)
+        first = jnp.zeros((64, 12), bool).at[:, 6].set(True)
+        moved = jnp.cumsum(action * 0.3, axis=1)
+        after = jnp.where(jnp.arange(12)[:, None] >= 6, 3 + moved - moved[:, 5:6], moved)
+        before = after - action * 0.3
+        last = jnp.concatenate([jnp.zeros((64, 1, 1)), action[:, :-1]], axis=1)
+        return {
+            "x": jnp.concatenate([before, last], axis=-1),
+            "x_next": jnp.concatenate([after, action], axis=-1),
+            "action": action, "reward": after[..., 0], "failed": jnp.zeros((64, 12)),
+            "first": first,
+        }  # fmt: skip
+
+    held = (jnp.zeros((64, 32)), jnp.zeros((64, 32)))
+    for i in range(1500):
+        now, _, _ = learn(now, held, stretches(jax.random.key(i)), 0)
+    r = stretches(jax.random.key(9999))
+    _, h, _ = learn(now, held, r, 0)
+    guess = model.imagine(now[0], h[:, 0], r["x"][:, 0], r["action"][:, :5].swapaxes(0, 1))
+    assert np.asarray(guess[4, :, 0]) == pytest.approx(
+        np.asarray(r["x_next"][:, 4, 0] - r["x"][:, 0, 0]), abs=0.2
+    )
+    assert np.asarray(guess[4, :, 1]) == pytest.approx(np.asarray(r["reward"][:, 4]), abs=0.2)

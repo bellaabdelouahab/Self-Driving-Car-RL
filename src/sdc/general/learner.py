@@ -25,7 +25,8 @@ class LearnerSettings(Settings):
     """The same for every task. Only the number of steps to practise may differ."""
 
     looks: int = 1  # how many moments it sees at once, the newest first
-    memory: int = 0  # size of the LSTM, 0 = none
+    memory: int = 0  # size of its model of the world (memory.py), 0 = none
+    ahead: int = 5  # how many steps into the future that model guesses
     stretch: int = 16  # with a memory, it learns from stretches of this many steps ...
     lead_in: int = 16  # ... after watching this many before them
     batch: int = 2048
@@ -47,6 +48,8 @@ class LearnerSettings(Settings):
     def validate(self) -> None:
         if self.looks < 1 or self.batch < 1 or self.updates_per_batch <= 0:
             raise SettingsError("looks, batch and updates_per_batch must be positive")
+        if self.memory and not 1 <= self.ahead <= self.stretch:
+            raise SettingsError("ahead must be from 1 to the length of a stretch")
         if self.memory and (self.looks > 1 or self.batch % self.stretch or self.lead_in < 0):
             raise SettingsError("a memory needs looks = 1 and whole stretches in a batch")
 
@@ -83,7 +86,7 @@ class Learner:
             max(int(task.max_steps * s.tries_kept), 2 * s.batch // n + 2, s.lead_in + s.stretch),
             s.most_kept // n,
         )
-        self.memory = Memory(self.inputs, task.actions, s.memory) if s.memory else None
+        self.memory = Memory(self.inputs, task.actions, s.memory, s.ahead) if s.memory else None
         sac = SACSettings(
             gamma=s.gamma,
             learning_rate=s.learning_rate,
@@ -99,7 +102,7 @@ class Learner:
         # steps of every copy between two updates, or updates after each step
         per_step = n * s.updates_per_batch / s.batch
         self.steps, self.updates = max(1, round(1 / per_step)), max(1, round(per_step))
-        self._round = jax.jit(self._play_and_learn)
+        self._round = jax.jit(self._play_and_learn, donate_argnums=0)
         self._test = jax.jit(self._play_test)
 
     # --- playing ---
@@ -214,19 +217,20 @@ class Learner:
         begin = jax.random.randint(k1, (n,), 0, held - length + 1) + c["at"] - held
         t = (begin[:, None] + jnp.arange(length)) % self.kept
         j = jax.random.randint(k2, (n, 1), 0, self.task.copies)
-        x = Seen.scale(c["seen"], r["x"][t, j, 0])
-        x_next = Seen.scale(c["seen"], r["x_next"][t, j])
+        part = {k: r[k][t, j] for k in ("x_next", "action", "reward", "failed", "first")}
+        part["reward"] /= self._size(c)
+        x = part["x"] = Seen.scale(c["seen"], r["x"][t, j, 0])
+        x_next = part["x_next"] = Seen.scale(c["seen"], part["x_next"])
         first = (r["h"][t[:, 0], j[:, 0]], r["c"][t[:, 0], j[:, 0]])
-        lstm, h, h_next = self.memory.learn(lstm, first, x, x_next, r["first"][t, j], s.lead_in)
+        lstm, h, h_next = self.memory.learn(lstm, first, part, s.lead_in)
 
         def flat(a: jax.Array) -> jax.Array:
             return a[:, s.lead_in :].reshape(n * s.stretch, *a.shape[2:])
 
-        size = self._size(c)
         return Batch(
-            jnp.concatenate([flat(x), flat(h)], axis=1), flat(r["action"][t, j]),
-            flat(r["reward"][t, j]) / size, jnp.concatenate([flat(x_next), flat(h_next)], axis=1),
-            flat(r["failed"][t, j]),
+            jnp.concatenate([flat(x), flat(h)], axis=1), flat(part["action"]),
+            flat(part["reward"]), jnp.concatenate([flat(x_next), flat(h_next)], axis=1),
+            flat(part["failed"]),
         ), lstm  # fmt: skip
 
     def _play_and_learn(self, c: Carry, rounds: jax.Array) -> tuple[Carry, jax.Array]:

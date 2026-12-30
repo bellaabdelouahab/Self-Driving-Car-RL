@@ -1,6 +1,7 @@
-"""A memory for any task: an LSTM that learns by guessing what it will sense next. It is never
-told what to look for. Each number it guesses gets its own learned noise, so the ones nobody can
-predict don't drown the ones that say something."""
+"""A model of the world for any task: an LSTM remembers what happened, and learns by guessing what
+its next few actions will lead to: what it senses, the reward, and whether the try ends there. It is
+never told what to look for. Each number it guesses gets its own learned noise, so the ones nobody
+can predict don't drown the ones that say something."""
 
 from __future__ import annotations
 
@@ -13,26 +14,29 @@ import optax
 from sdc.drivers.memory import FEEL_SCALE
 from sdc.gpu import memory as lstm
 
-HEAD = 256  # units between the memory and its guess
-
 
 class Memory:
-    def __init__(self, inputs: int, actions: int, units: int) -> None:
-        self.inputs, self.actions, self.units = inputs, actions, units
+    def __init__(self, inputs: int, actions: int, units: int, ahead: int = 1) -> None:
+        """`ahead` is how many steps into the future it guesses."""
+        self.inputs, self.actions, self.units, self.ahead = inputs, actions, units, ahead
         self.opt = optax.chain(optax.clip_by_global_norm(1.0), optax.adam(1e-3))
 
     def start(self, key: jax.Array, copies: int) -> dict[str, Any]:
-        k1, k2 = jax.random.split(key)
-        seen = self.inputs - self.actions
-        glorot = jax.nn.initializers.glorot_uniform()
+        k1, k2, k3 = jax.random.split(key, 3)
+        guesses = self.inputs - self.actions + 2  # its senses, the reward and the end
+        glorot, units = jax.nn.initializers.glorot_uniform(), self.units
         p = {
-            **lstm.init(k1, self.inputs, self.units),
-            # from the memory, what it senses and what it does now
-            "in_w": glorot(k2, (self.units + self.inputs + self.actions, HEAD)),
-            "in_b": jnp.zeros(HEAD),
-            "out_w": jnp.zeros((HEAD, seen)),
-            "out_b": jnp.zeros(seen),
-            "noise": jnp.zeros(seen),  # log of the squared error to expect of each number
+            **lstm.init(k1, self.inputs, units),
+            # from the memory and what it senses now, to where it imagines it is
+            "now_w": glorot(k2, (units + self.inputs, units)),
+            "now_b": jnp.zeros(units),
+            # one imagined step, from there and the action
+            "step_w": glorot(k3, (units + self.actions, units)),
+            "step_b": jnp.zeros(units),
+            "out_w": jnp.zeros((units, guesses)),
+            "out_b": jnp.zeros(guesses),
+            # log of the squared error to expect of each number, for each step ahead
+            "noise": jnp.zeros((self.ahead, guesses)),
         }
         del p["guess_w"], p["guess_b"]
         begun = {**self.empty(copies), "first": jnp.ones(copies, bool)}
@@ -62,13 +66,40 @@ class Memory:
         kept = {k: jnp.where(over[:, None], 0.0, c[k]) for k in ("h", "c")}
         return {**kept, "first": over}
 
-    def learn(
-        self, now: Any, held: Any, x: jax.Array, x_next: jax.Array, first: jax.Array, lead_in: int
-    ) -> tuple[Any, jax.Array, jax.Array]:
-        """One update from stretches (stretches, steps, numbers) that begin with `held` in the
-        memory. Also returns the memory after each step, and after the one that follows it."""
+    def imagine(self, p: Any, h: jax.Array, x: jax.Array, actions: jax.Array) -> jax.Array:
+        """Its guesses (steps, ..., numbers) for the `actions` (steps, ..., controls) from here."""
+
+        def one(at: jax.Array, action: jax.Array) -> tuple[jax.Array, jax.Array]:
+            change = jnp.concatenate([at, action], axis=-1) @ p["step_w"] + p["step_b"]
+            at = at + jax.nn.relu(change)
+            at = at / jnp.sqrt((at**2).mean(-1, keepdims=True) + 1e-6)
+            return at, at @ p["out_w"] + p["out_b"]
+
+        begin = jax.nn.relu(jnp.concatenate([h, x], axis=-1) @ p["now_w"] + p["now_b"])
+        return jax.lax.scan(one, begin, actions)[1]
+
+    def learn(self, now: Any, held: Any, r: dict[str, jax.Array], lead_in: int) -> tuple[Any, ...]:
+        """One update from stretches (stretches, steps, numbers) of `x`, `x_next`, `action`,
+        `reward`, `failed` and `first`, that begin with `held` in the memory. Also returns the
+        memory after each step, and after the one that follows it."""
         p, opt = now
         held = tuple(a.astype(jnp.float32) for a in held)
+        x, x_next, first = r["x"], r["x_next"], r["first"]
+        seen, length = self.inputs - self.actions, x.shape[1]
+        # for every step to guess from, the ones that follow: (steps ahead, stretches, steps, ...)
+        begin = jnp.arange(lead_in, length - self.ahead + 1)
+        then = begin + jnp.arange(self.ahead)[:, None]
+
+        def ahead(a: jax.Array) -> jax.Array:
+            return a[:, then].swapaxes(0, 1)
+
+        happened = jnp.concatenate(
+            [ahead(x_next)[..., :seen] - x[:, begin, :seen]]
+            + [ahead(r[k])[..., None] for k in ("reward", "failed")],
+            axis=-1,
+        )
+        # what comes after the end of a try has nothing to do with it
+        same_try = jnp.cumprod(1.0 - ahead(first).at[0].set(False), axis=0)[..., None]
 
         def remember(p: Any) -> tuple[jax.Array, jax.Array]:
             def one(m: Any, step: Any) -> tuple[Any, Any]:
@@ -82,14 +113,10 @@ class Memory:
 
         def wrong(p: Any) -> tuple[jax.Array, tuple[jax.Array, jax.Array]]:
             h, c = remember(p)
-            seen = self.inputs - self.actions
-            now = jnp.concatenate(
-                [h, x, x_next[..., seen:]], axis=-1
-            )  # its last action is this one
-            guess = jax.nn.relu(now @ p["in_w"] + p["in_b"]) @ p["out_w"] + p["out_b"]
-            error = (guess - (x_next - x)[..., :seen])[:, lead_in:] ** 2
-            noise = jnp.clip(p["noise"], -12, 4)
-            return jnp.mean(jnp.exp(-noise) * error + noise), (h, c)
+            guess = self.imagine(p, h[:, begin], x[:, begin], ahead(r["action"]))
+            noise = jnp.clip(p["noise"], -12, 4)[:, None, None]
+            error = jnp.exp(-noise) * (guess - happened) ** 2 + noise
+            return (same_try * error).mean() / same_try.mean(), (h, c)
 
         (_, (h, c)), grads = jax.value_and_grad(wrong, has_aux=True)(p)
         change, opt = self.opt.update(grads, opt, p)

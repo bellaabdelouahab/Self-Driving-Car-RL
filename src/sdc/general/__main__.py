@@ -68,7 +68,7 @@ def main() -> None:
             for kind in args.kinds:
                 began = time.time()
                 learner = Learner(
-                    task, LearnerSettings().replace(**KINDS[kind], **args.change), exam
+                    task, LearnerSettings().replace(**{**KINDS[kind], **args.change}), exam
                 )
                 tests = learner.run(args.steps or steps, seed, args.tests)
                 row = {"task": Path(name).stem, "kind": kind, "seed": seed, "tests": tests}
