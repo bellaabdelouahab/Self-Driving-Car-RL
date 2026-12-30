@@ -18,6 +18,8 @@ KINDS = (
     "play",
     "speed",
     "view",
+    "sensors",
+    "sensors off",
     "help",
     "close",
     "left",
@@ -114,6 +116,14 @@ def draw(
         out.append(shapes.Ellipse(cx, cy, 0.5 * s, 0.3 * s, **kw))
         out.append(shapes.Circle(cx, cy, 0.17 * s, **{**kw, "color": (30, 32, 38, color[3])}))
         out.append(shapes.Circle(cx, cy, 0.08 * s, **kw))
+    elif kind in ("sensors", "sensors off"):  # beams that end on something
+        for dx, dy in ((-0.42, 0.2), (0.0, 0.42), (0.42, 0.2)):
+            x, y = cx + dx * s, cy + dy * s
+            out.append(shapes.Line(cx, cy - 0.42 * s, x, y, thickness=0.07 * s, **kw))
+            out.append(shapes.Circle(x, y, 0.11 * s, **kw))
+        if kind == "sensors off":
+            ends = (cx - 0.46 * s, cy + 0.46 * s, cx + 0.46 * s, cy - 0.46 * s)
+            out.append(shapes.Line(*ends, thickness=0.1 * s, **kw))
     elif kind == "close":  # a cross
         a = 0.3 * s
         out.append(shapes.Line(cx - a, cy - a, cx + a, cy + a, thickness=0.12 * s, **kw))

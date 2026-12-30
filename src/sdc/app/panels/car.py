@@ -6,17 +6,18 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from sdc.app.fields import Pick
 from sdc.app.layout import Column
 from sdc.app.menu import Tab
-from sdc.app.panels.common import follow_speed, note, speed_slider, sync
-from sdc.app.widgets import DIM, Button, Choice, Label, Slider, Toggle
+from sdc.app.panels.common import more, note, speed_box, sync
+from sdc.app.widgets import Button, Slider, Toggle
 from sdc.drivers.memory import GUESSES
 from sdc.simulator.car_condition import Tuning
 
 if TYPE_CHECKING:
     from sdc.app.window import Window
 
-PULLS = (0.15, 0.0, -0.15)  # steering off-centre: left, none, right
+PULLS = (0.0, 0.15, -0.15)  # steering off-centre: none, left, right
 
 
 def felt_grip(w: Window) -> float | None:
@@ -33,14 +34,11 @@ def car_tab(w: Window) -> Tab:
 
     t = w.tuning
     grip = Slider("Tyre grip", 0.4, 1.5, t.grip, setter("grip"), "{:.0%}", 0.05)
-    top = speed_slider(w)
+    top = speed_box(w)
     brakes = Slider("Brakes", 0.1, 1.5, t.brakes, setter("brakes"), "{:.0%}", 0.05)
     power = Slider("Motor power", 0.5, 1.5, t.power, setter("power"), "{:.0%}", 0.05)
-    pull = Choice(
-        ["To the left", "No fault", "To the right"],
-        PULLS.index(t.pull),
-        lambda i: setter("pull")(PULLS[i]),
-    )
+    faults = ["None", "Pulls left", "Pulls right"]
+    pull = Pick("Steering fault", faults, PULLS.index(t.pull), lambda i: setter("pull")(PULLS[i]))
     drift = Toggle("Tyres can slide", w.env.settings.drift, w.set_drift)
     hint = note(46)
 
@@ -50,7 +48,7 @@ def car_tab(w: Window) -> Tab:
             if slider.value != value:
                 slider.value = value
                 slider.refresh()
-        follow_speed(top, w)
+        top.set(w.top_speed)
         pull.set(PULLS.index(now.pull))
         sync(drift, w.env.settings.drift)
         felt = felt_grip(w)
@@ -68,13 +66,10 @@ def car_tab(w: Window) -> Tab:
     body = Column(
         top,
         grip,
-        brakes,
-        power,
-        Label("Steering fault: it drifts to one side by itself", DIM),
-        pull,
         drift,
         hint,
         Button("Back to normal", lambda: w.set_tuning(Tuning())),
+        more(w, Column(brakes, power, pull)),
     )
     return Tab("Car", body, update, "The car", "change it while it drives", icon="car",
                picked=lambda: "as built" if w.tuning == Tuning() else "changed")  # fmt: skip

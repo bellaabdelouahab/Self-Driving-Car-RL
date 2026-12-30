@@ -25,6 +25,9 @@ FADE = 2.0  # metres over which the surroundings fade into the plain background
 MAX_PIXELS = 9_000_000  # big drawn tracks get coarser pixels instead of a huge image
 KERB_RADIUS = 3.0  # kerbs where the bend's radius is below this many track widths
 KERB_MIN = 0.8  # metres: shorter kerb runs are dropped
+KERB_BLOCK, KERB_WIDTH = 0.22, 0.16  # metres, of one red or white block
+LINE = (0.035, 0.085)  # metres from the road's edge to the painted line's two sides
+DASH = (0.8, 0.022)  # metres from one centre dash to the next, and half its width
 KERB_PAD = 0.4  # metres a kerb runs on before and after the tight part
 
 RGB = tuple[int, int, int]
@@ -294,11 +297,13 @@ def bake(
 
     if t.kerbs is not None:
         red, white = (np.asarray(c, np.float32) for c in t.kerbs)
-        phase = (s / 0.22) % 2
+        phase = (s / KERB_BLOCK) % 2
         # coverage of the red half of each pair, soft at both block edges
-        r = np.where(phase < 1, np.clip(np.minimum(phase, 1 - phase) * 0.22 / px + 0.5, 0, 1), 0)
+        r = np.where(
+            phase < 1, np.clip(np.minimum(phase, 1 - phase) * KERB_BLOCK / px + 0.5, 0, 1), 0
+        )
         colour = white + (red - white) * r[:, None]
-        width = 0.16
+        width = KERB_WIDTH
         colour *= (0.82 + 0.18 * np.clip(1 + dn / width, 0, 1))[:, None]  # rounded, darker out
         kerb = _cover(dn, -width, px) * out * tight[idx]
         _mix(view, colour, kerb)
@@ -315,14 +320,14 @@ def bake(
     _mix(view, road, road_alpha)
 
     if t.edge_line is not None:
-        line_mask = _cover(dn, 0.035, px) * _cover(-dn, -0.085, px)
+        line_mask = _cover(dn, LINE[0], px) * _cover(-dn, -LINE[1], px)
         if t.glow:
             halo = np.exp(-(((dn - 0.06) / 0.09) ** 2)) * 0.35 * t.glow
             view += np.asarray(t.edge_line, np.float32) * halo[:, None] * 0.5
         _mix(view, t.edge_line, line_mask)
 
     if t.centre_dash is not None:
-        dash = _cover(-np.abs(lat), -0.022, px) * (((s / 0.8) % 1) < 0.5) * road_alpha
+        dash = _cover(-np.abs(lat), -DASH[1], px) * (((s / DASH[0]) % 1) < 0.5) * road_alpha
         _mix(view, np.asarray(t.centre_dash, np.float32) * (0.9 + 0.1 * gn[:, None]), dash * 0.9)
 
     if t.checker:
@@ -332,7 +337,7 @@ def bake(
             ds = (ds + track.length / 2) % track.length - track.length / 2
         q = 0.1
         cell = (np.floor(ds / q) + np.floor(lat / q)) % 2
-        on = (np.abs(ds) < 1.5 * q) & (dn > 0.1)
+        on = (np.abs(ds) < q) & (dn > 0.1)
         chk = np.where(cell == 0, 20.0, 240.0).astype(np.float32)
         _mix(view, np.repeat(chk[:, None], 3, axis=1) * (0.6 if t.glow else 1.0), on * road_alpha)
 

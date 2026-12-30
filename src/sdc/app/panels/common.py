@@ -5,15 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from sdc.app.fields import NumberBox, Pick
 from sdc.app.layout import Collapsible, Column
 from sdc.app.menu import Control
-from sdc.app.widgets import DIM, Choice, Label, Slider, Toggle
+from sdc.app.widgets import DIM, Label, Toggle
 
 if TYPE_CHECKING:
     from sdc.app.window import Window
 
 CAMERAS = ["Whole track", "Follow car", "Behind car"]
-FASTEST = 200  # km/h
+SLOWEST, FASTEST = 5, 200  # km/h
 SPEEDS = (1, 4, 0)  # 0 = as fast as it goes
 SPEED_NAMES = ["1x", "4x", "max"]
 
@@ -30,21 +31,15 @@ def note(width: int = 44, lines: int = 1) -> Label:
     return Label("\n".join([" " * width] * lines), DIM)
 
 
-def starts(together: bool, pick: Callable[[bool], None]) -> Choice:
+def starts(together: bool, pick: Callable[[bool], None]) -> Pick:
     """Where the cars start: all from one place, or anywhere on the track."""
-    return Choice(["Same place", "Spread out"], 0 if together else 1, lambda i: pick(i == 0))
+    options = ["Same place", "Spread out"]
+    return Pick("Start from", options, 0 if together else 1, lambda i: pick(i == 0))
 
 
-def speed_slider(w: Window) -> Slider:
+def speed_box(w: Window) -> NumberBox:
     """The top speed of every car, also while they train."""
-    return Slider("Top speed", 5, FASTEST, w.top_speed, w.set_top_speed, "{:.0f} km/h", 5)
-
-
-def follow_speed(slider: Slider, w: Window) -> None:
-    """Show the top speed when another panel changed it."""
-    if abs(slider.value - w.top_speed) > 0.01:
-        slider.value = w.top_speed
-        slider.refresh()
+    return NumberBox("Top speed", SLOWEST, FASTEST, w.top_speed, w.set_top_speed, "km/h")
 
 
 def more(w: Window, body: Column) -> Collapsible:
@@ -77,6 +72,12 @@ def controls(w: Window) -> list[Control]:
             lit=lambda: w.paused,
         ),
         Control("Speed", lambda: SPEED_NAMES[SPEEDS.index(w.speed)], next_speed, lambda: "speed"),
+        Control(
+            "Sensors",
+            lambda: "On" if w.world.show_sensors else "Off",
+            lambda: w.world.set_sensors(not w.world.show_sensors),
+            lambda: "sensors" if w.world.show_sensors else "sensors off",
+        ),
         Control("View", lambda: CAMERAS[camera_index(w)], next_camera, lambda: "view"),
     ]
 

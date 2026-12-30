@@ -7,16 +7,16 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from sdc.app.layout import Column, Shown
+from sdc.app.fields import NumberBox, Pick
+from sdc.app.layout import Column, Row, Shown
 from sdc.app.menu import Tab
-from sdc.app.panels.common import follow_speed, note, speed_slider, starts
+from sdc.app.panels.common import more, note, speed_box, starts
 from sdc.app.widgets import (
-    DIM,
     FAINT,
+    GAP,
     SMALL,
     WARN,
     BigButton,
-    Choice,
     Label,
     Slider,
     Spacer,
@@ -55,10 +55,15 @@ SLIDERS = {
     "wall": ("Room to walls", 5.0, "{:.2f}"),
 }
 CUSTOM = "Custom"
-CARS_LEARNING = (1, 4, 16, 64, 256)
-CARS_SHOWN = (1, 4, 16, None)  # None: all of them
-TRACKS = ["This one", "Random", "Mine", "Both"]
-NEW_TRACK = {"exam": "Now and then", "lap": "When it can lap it"}
+MOST_CARS = 256
+CARS_SHOWN = (None, 1, 4, 16)  # None: all of them
+TRACKS = {
+    "This one": "This track",
+    "Random": "Random ones",
+    "Mine": "My tracks",
+    "Both": "Random and mine",
+}
+NEW_TRACK = {"exam": "Now and then", "lap": "Once it can lap"}
 
 
 def train_tab(w: Window) -> Tab:
@@ -89,8 +94,8 @@ def train_tab(w: Window) -> Tab:
 
         return set_weight
 
-    def learn_with(i: int) -> None:
-        w.train_cars = CARS_LEARNING[i]
+    def learn_with(n: int) -> None:
+        w.train_cars = n
 
     def show_cars(i: int) -> None:
         w.train_shown = CARS_SHOWN[i]
@@ -98,10 +103,8 @@ def train_tab(w: Window) -> Tab:
     def start_together(on: bool) -> None:
         w.train_together = on
 
-    learning = CARS_LEARNING.index(w.train_cars) if w.train_cars in CARS_LEARNING else -1
-
     def pick_tracks(i: int) -> None:
-        w.train_tracks = TRACKS[i]
+        w.train_tracks = list(TRACKS)[i]
         when.show(w.train_tracks != "This one")
 
     def pick_when(i: int) -> None:
@@ -117,18 +120,19 @@ def train_tab(w: Window) -> Tab:
         w.goal not in [g for g, _ in GOALS.values()],
         w.menu_changed,
     )
-    goal = Choice(names, goal_index(), pick)
-    changing = Choice(list(NEW_TRACK.values()), list(NEW_TRACK).index(w.new_track), pick_when)
+    goal = Pick("Goal", names, goal_index(), pick)
+    often = list(NEW_TRACK)
+    changing = Pick("Change track", list(NEW_TRACK.values()), often.index(w.new_track), pick_when)
     when = Shown(
-        Column(Label("Move to another track", DIM), changing),
+        changing,
         w.train_tracks != "This one",
         w.menu_changed,
     )
 
-    top = speed_slider(w)
+    top = speed_box(w)
 
     def update() -> None:
-        follow_speed(top, w)
+        top.set(w.top_speed)
         goal.set(goal_index())
         about.text = "your own mix: move the sliders"
         if names[goal.index] != CUSTOM:
@@ -147,24 +151,21 @@ def train_tab(w: Window) -> Tab:
         tested = f"best so far: {best:.1f} laps on a test track" if best else "not tested yet"
         progress.text = f"training for {minutes} min {seconds:02d} s\n{tested}"
 
+    where = Pick(
+        "Practise on", list(TRACKS.values()), list(TRACKS).index(w.train_tracks), pick_tracks
+    )
+    seen = Pick("Cars you see", [str(n or "All") for n in CARS_SHOWN],
+                CARS_SHOWN.index(w.train_shown), show_cars)  # fmt: skip
     body = Column(
-        Label("What should it learn?", DIM),
         goal,
         about,
         own,
-        Label("Tracks to practise on", DIM),
-        Choice(TRACKS, TRACKS.index(w.train_tracks), pick_tracks),
-        when,
-        Label("Cars that learn", DIM),
-        Choice([str(n) for n in CARS_LEARNING], learning, learn_with),
-        Label("Cars you see", DIM),
-        Choice([str(n or "All") for n in CARS_SHOWN], CARS_SHOWN.index(w.train_shown), show_cars),
-        Label("Where they start", DIM),
-        starts(w.train_together, start_together),
-        top,
+        where,
+        Row(NumberBox("Cars", 1, MOST_CARS, w.train_cars, learn_with), top, gap=2 * GAP),
         Spacer(),
         start,
         progress,
+        more(w, Column(when, starts(w.train_together, start_together), seen)),
     )
     return Tab(
         "Train",

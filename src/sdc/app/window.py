@@ -220,6 +220,7 @@ class Window(pyglet.window.Window):
     def set_tuning(self, tuning: Tuning) -> None:
         self.tuning = tuning
         self.env.tune(tuning)
+        self.steering.top_speed = min(self.steering.top_speed, self.top_speed / 3.6)
         if self.training is not None:
             self.training.set_top_speed(tuning.top_speed)
 
@@ -229,9 +230,10 @@ class Window(pyglet.window.Window):
         return self.tuning.top_speed * self.env.params.max_speed * 3.6
 
     def set_top_speed(self, kmh: float) -> None:
-        """For every car, the ones training too."""
+        """For every car: yours, and the ones training too."""
         factor = kmh / 3.6 / self.env.params.max_speed
         self.set_tuning(replace(self.tuning, top_speed=factor))
+        self.steering.top_speed = kmh / 3.6
 
     def set_your_top_speed(self, kmh: float) -> None:
         """For you alone, but the car has to be able to."""
@@ -700,6 +702,12 @@ class Window(pyglet.window.Window):
 
     def on_key_press(self, symbol: int, modifiers: int) -> None:
         self.router.dispatch("on_key_press", symbol, modifiers)
+
+    def on_text(self, text: str) -> None:
+        self.router.dispatch("on_text", text)
+
+    def on_text_motion(self, motion: int) -> None:
+        self.router.dispatch("on_text_motion", motion)
 
     def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> None:
         self.router.dispatch("on_mouse_press", x, y, button, modifiers)

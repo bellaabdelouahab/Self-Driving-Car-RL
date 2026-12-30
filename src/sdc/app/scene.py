@@ -63,6 +63,7 @@ class Scene:
         """Take car positions from a training frame."""
         for name in ("x", "y", "yaw", "vx", "scan", "laps"):
             setattr(self, name, np.asarray(frame[name]))
+        self.slide = None  # frames don't say, and there may be more cars than before
 
     def beams(self, i: int) -> tuple[np.ndarray, np.ndarray]:
         """Start (2,) and ends (beams, 2) of car i's LiDAR rays, world coordinates."""

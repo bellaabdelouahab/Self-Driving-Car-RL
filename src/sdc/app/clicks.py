@@ -73,6 +73,7 @@ class Shortcuts:
             key.N: w.next_track,
             key.D: w.start_drawing,
             key.F: w.fit,
+            key.S: lambda: w.world.set_sensors(not w.world.show_sensors),
             key.C: lambda: w.follow(not w.camera.following),
             key.V: lambda: w.chase(not w.camera.chasing),
             key.ESCAPE: w.close,

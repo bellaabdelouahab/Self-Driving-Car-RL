@@ -9,6 +9,7 @@ import pytest
 from sdc.__main__ import THEME_NAMES, build_parser
 from sdc.app import props
 from sdc.app.themes import THEMES, bake, get_theme, kerb_runs
+from sdc.app.track_lines import Lines
 from sdc.simulator.track import Track, TrackSpec
 
 
@@ -111,3 +112,15 @@ def test_prop_choice_is_deterministic_and_by_size():
     assert len(set(picks)) > 1
     for name in THEMES:
         assert set(get_theme(name).props) <= set(props.KINDS)
+
+
+def test_the_painted_lines_lie_where_the_physics_has_the_wall():
+    track = stadium()
+    points, colors, triangles = Lines(track, get_theme("circuit")).triangles()
+    assert triangles.max() < len(points) == len(colors)
+    d = track.distance(points)
+    white = (colors[:, :3] == get_theme("circuit").edge_line).all(axis=1)
+    assert white.any()
+    assert np.abs(d[white] - 0.06).max() < 0.06  # just inside the wall, all the way round
+    assert d.min() > -0.25  # kerbs reach no further than that outside
+    assert len(Lines(track, get_theme("rally")).triangles()[0]) == 0  # nobody paints dirt

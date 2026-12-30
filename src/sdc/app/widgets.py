@@ -520,53 +520,6 @@ class PickButton(TabButton):
         name.position = (x, middle + 0.36 * ROW * ui, 0)
 
 
-class Choice(Widget):
-    """Pick one of a few options, all in view: a segmented control."""
-
-    def __init__(
-        self,
-        options: Sequence[str],
-        index: int = 0,
-        on_change: Callable[[int], None] | None = None,
-    ) -> None:
-        super().__init__()
-        self.on_change = on_change
-        self.buttons = [Button(text, self._chooser(i)) for i, text in enumerate(options)]
-        self.index = -1
-        self.set(index)
-
-    def _chooser(self, i: int) -> Callable[[], None]:
-        def choose() -> None:
-            self.set(i)
-            if self.on_change is not None:
-                self.on_change(i)
-
-        return choose
-
-    def set(self, index: int) -> None:
-        """Show `index` as chosen, without reporting it (it may have changed elsewhere)."""
-        if index == self.index:
-            return
-        self.index = index
-        for i, button in enumerate(self.buttons):
-            button.active = i == index
-            button.refresh()
-
-    def children(self) -> Sequence[Widget]:
-        return self.buttons
-
-    def measure(self, ui: float) -> tuple[float, float]:
-        widest = max(b.measure(ui)[0] for b in self.buttons)
-        return widest * len(self.buttons) + 2 * ui * (len(self.buttons) - 1), ROW * ui
-
-    def place(self, x: float, y: float, w: float, h: float, ui: float) -> None:
-        super().place(x, y, w, h, ui)
-        gap = 2 * ui
-        each = (w - gap * (len(self.buttons) - 1)) / len(self.buttons)
-        for i, button in enumerate(self.buttons):
-            button.place(x + i * (each + gap), y, each, h, ui)
-
-
 class Toggle(Widget):
     """An on/off switch with its label to the right."""
 

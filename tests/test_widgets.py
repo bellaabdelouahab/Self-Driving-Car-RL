@@ -2,13 +2,14 @@ import numpy as np
 import pytest
 
 from sdc.app.clicks import InputRouter
+from sdc.app.fields import NumberBox, Pick
 from sdc.app.hud import LapTimer, lap_time
 from sdc.app.layout import Collapsible, Column, Row, Switch
-from sdc.app.menu import KEY_1, KEY_ESCAPE, KEY_H, BottomMenu, Tab
+from sdc.app.menu import KEY_1, KEY_BACKSPACE, KEY_ESCAPE, KEY_H, KEYS_DONE, BottomMenu, Tab
 from sdc.app.panels import GOALS
 from sdc.app.scrolling import ScrollBox
 from sdc.app.welcome import Welcome
-from sdc.app.widgets import PAD, ROW, Button, Choice, Label, Rect, Slider, Toggle
+from sdc.app.widgets import PAD, ROW, Button, Label, Rect, Slider, Toggle
 
 
 def test_rect_contains_its_edges_once():
@@ -187,15 +188,63 @@ def test_a_tall_panel_stays_under_the_bar_at_the_top():
     assert r.y + r.h < 550 and r.x + r.w <= 1000
 
 
-def test_choice_reports_picks_but_not_syncs():
+def open_menu(*fields):
+    menu = BottomMenu([Tab("A", Column(*fields))])
+    menu.layout(1000, 600, 1.0)
+    menu.toggle(0)
+    return menu
+
+
+def click(menu, rect):
+    menu.on_mouse_press(rect.x + rect.w / 2, rect.y + rect.h / 2, 1, 0)
+    menu.on_mouse_release()
+
+
+def test_a_drop_down_reports_picks_but_not_syncs():
     seen = []
-    c = Choice(["Race", "Smooth", "Drift"], 0, seen.append)
-    c.place(0, 0, 300, ROW, 1.0)
-    assert c.buttons[0].active and not c.buttons[1].active
-    c.hit(299, 1).press(299, 1)
-    assert seen == [2] and c.index == 2 and c.buttons[2].active and not c.buttons[0].active
-    c.set(1)  # changed elsewhere: shown, not reported
-    assert seen == [2] and c.buttons[1].active
+    pick = Pick("Goal", ["Race", "Smooth", "Drift"], 0, seen.append)
+    menu = open_menu(pick)
+    click(menu, pick.box())
+    assert menu.list is not None and pick.busy
+    r = menu.list.rect
+    assert r.y >= menu.height() and r.y + r.h <= 600  # on screen, clear of the bar
+    click(menu, menu.list.options[2].rect)
+    assert seen == [2] and pick.shown() == "Drift" and menu.list is None and not pick.busy
+    pick.set(1)  # changed elsewhere: shown, not reported
+    assert seen == [2] and pick.shown() == "Smooth"
+
+
+def test_a_click_beside_a_drop_down_only_closes_the_list():
+    pick = Pick("Goal", ["Race", "Smooth"])
+    menu = open_menu(pick)
+    click(menu, pick.box())
+    menu.on_mouse_press(5, 590, 1, 0)
+    assert menu.list is None and menu.panel is not None
+    click(menu, pick.box())
+    menu.on_key_press(KEY_ESCAPE, 0)
+    assert menu.list is None and menu.panel is not None
+
+
+def test_a_number_can_be_typed():
+    seen = []
+    cars = NumberBox("Cars", 1, 256, 16, seen.append)
+    menu = open_menu(cars)
+    click(menu, cars.box())
+    assert menu.on_key_press(KEY_1, 0) and menu.panel is not None  # not the first tab's key now
+    menu.on_text("1x2")
+    menu.on_text_motion(KEY_BACKSPACE)
+    menu.on_text("00")
+    menu.on_key_press(KEYS_DONE[1], 0)
+    assert seen == [100] and cars.shown() == "100"
+    click(menu, cars.box())
+    menu.on_text("999")
+    menu.close()  # leaving it keeps what was typed, as far as it goes
+    assert seen == [100, 256]
+    menu.toggle(0)
+    click(menu, cars.box())
+    menu.on_text("7")
+    menu.on_key_press(KEY_ESCAPE, 0)
+    assert seen == [100, 256] and cars.shown() == "256"
 
 
 def test_collapsible_grows_and_hides_its_body():

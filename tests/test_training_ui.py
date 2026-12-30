@@ -57,6 +57,7 @@ def test_scene_beams_start_on_the_car_and_reach_the_scan():
         {k: np.zeros(5) for k in ("x", "y", "yaw", "vx", "laps")} | {"scan": np.ones((5, 32))}
     )
     assert scene.n == 5
+    assert scene.slide is None  # it was for three cars: watching the fifth crashed the window
 
 
 def test_local_training_runs_in_its_own_process(tmp_path):

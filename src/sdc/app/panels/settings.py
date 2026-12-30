@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from sdc.app.fields import Pick
 from sdc.app.layout import Column, Row
 from sdc.app.menu import Tab
-from sdc.app.widgets import DIM, GAP, TEXT, Choice, Label
+from sdc.app.widgets import DIM, GAP, TEXT, Label
 
 if TYPE_CHECKING:
     from sdc.app.window import Window
@@ -19,6 +20,7 @@ KEYS = [
     ("F", "show the whole track"),
     ("C", "follow the car"),
     ("V", "view from behind the car"),
+    ("S", "show or hide the sensors"),
     ("Tab", "next car"),
     ("N", "next track"),
     ("D", "draw a track"),
@@ -29,12 +31,13 @@ KEYS = [
 
 
 def settings_tab(w: Window) -> Tab:
-    size = Choice(
+    size = Pick(
+        "Text size",
         [f"{s:.0%}" for s in TEXT_SIZES],
         TEXT_SIZES.index(w.ui_setting),
         lambda i: w.set_ui_scale(TEXT_SIZES[i]),
     )
-    body = Column(Label("Text size", DIM), size)
+    body = Column(size)
     return Tab("Settings", body, right=True, icon="settings", icon_only=True)
 
 

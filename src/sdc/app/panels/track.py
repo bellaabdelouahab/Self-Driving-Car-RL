@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from sdc.app.fields import Pick
 from sdc.app.layout import Column, Row, Switch
 from sdc.app.menu import Tab
 from sdc.app.panels.common import more, note
 from sdc.app.themes import THEMES
 from sdc.app.track_drawing import WIDTH_RANGE
 from sdc.app.track_picker import TrackPicker
-from sdc.app.widgets import DIM, FAINT, SMALL, BigButton, Button, Choice, Label, Slider
+from sdc.app.widgets import FAINT, SMALL, BigButton, Button, Label, Slider
 
 if TYPE_CHECKING:
     from sdc.app.window import Window
@@ -36,7 +37,9 @@ def track_tab(w: Window) -> Tab:
         panel = w.menu.panels[w.menu.index("Track")]
         panel.title.text = "Drawing a track" if now_drawing else "The track"
         if panel.subtitle is not None:
-            panel.subtitle.text = "come back to the start to close it" if now_drawing else ""
+            panel.subtitle.text = (
+                "come back to the start to close it" if now_drawing else about_track(w)
+            )
         if switch.show(1 if now_drawing else 0):
             w.menu_changed()
         (update_draw if now_drawing else update_pick)()
@@ -50,38 +53,36 @@ def track_tab(w: Window) -> Tab:
     return Tab("Track", Column(switch), update, "The track", about, icon="tracks", picked=picked)
 
 
+def about_track(w: Window) -> str:
+    if w.track_status:
+        return w.track_status
+    if obstacle_index(w) and w.agent is not None:
+        return "most drivers never trained with these"
+    track = w.scene.track
+    return f"a {track.length:.0f} m {'loop' if track.closed else 'open track'}"
+
+
 def picking(w: Window) -> tuple[Column, Callable[[], None]]:
-    shown, warning = note(), note()
     picker = TrackPicker(w.tracks, w.pick_track)
     names = [name.capitalize() for name in THEMES]
     now = THEMES.index(w.world.theme.name)
-    look = Choice(names, now, lambda i: w.set_theme(THEMES[i]))
-    obstacles = Choice(ON_THE_ROAD, obstacle_index(w), w.set_obstacles)
+    look = Pick("Look", names, now, lambda i: w.set_theme(THEMES[i]))
+    obstacles = Pick("On the road", ON_THE_ROAD, obstacle_index(w), w.set_obstacles)
 
     def update() -> None:
-        track = w.scene.track
-        kind = "loop" if track.closed else "open track"
-        shown.text = w.track_status or f"a {track.length:.0f} m {kind}"
         if picker.fill():
             w.menu_changed()
         own = w.training is None and w.playback is None
         picker.show(w.track_index if own else -1)
         look.set(THEMES.index(w.world.theme.name))
         obstacles.set(obstacle_index(w))
-        warning.text = ""
-        if obstacles.index and w.agent is not None:
-            warning.text = "most drivers never trained with these"
 
     body = Column(
-        shown,
         picker,
         Row(
             BigButton("Draw my own", w.start_drawing), Button("New random track", w.generate_track)
         ),
-        Label("On the road", DIM),
         obstacles,
-        warning,
-        Label("Look", DIM),
         look,
         more(w, Column(Button("Carry on drawing this track", w.continue_drawing))),
     )

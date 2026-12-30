@@ -27,12 +27,14 @@ from sdc.app.props import (
 )
 from sdc.app.scene import Scene
 from sdc.app.themes import Baked, Theme, bake
+from sdc.app.track_lines import GRAIN_METRES, Lines, grain_picture
 from sdc.app.tyre_marks import TyreMarks
 from sdc.simulator.car import Car
 from sdc.simulator.env import BatchedEnv
 from sdc.simulator.geometry import Array
 from sdc.simulator.track import Track
 
+AROUND = 200.0  # metres of grain around the track, further than you can see
 BEAM = (80, 220, 255)
 SHADOWS = pyglet.graphics.Group(order=0)  # obstacle shadows, under every obstacle
 SKETCH_PIXELS = 400_000  # a rough picture of a new track, shown until the sharp one is painted
@@ -76,6 +78,53 @@ def mipmapped(rgba: np.ndarray) -> pyglet.image.Texture:
     return texture
 
 
+class RoadLines:
+    """The painted lines of a track (track_lines.py) on the graphics card, over a fine grain."""
+
+    def __init__(self, track: Track, theme: Theme, grain: Any) -> None:
+        self.batch = pyglet.graphics.Batch()
+        gl = pyglet.gl
+        blend = (gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        walls = np.vstack([track.left_wall, track.right_wall])
+        (x0, y0), (x1, y1) = walls.min(axis=0) - AROUND, walls.max(axis=0) + AROUND
+        program = pyglet.sprite.get_default_shader()
+        group: Any = pyglet.sprite.SpriteGroup(grain, *blend, program, pyglet.graphics.Group(0))
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        program.vertex_list_indexed(
+            4,
+            gl.GL_TRIANGLES,
+            [0, 1, 2, 0, 2, 3],
+            self.batch,
+            group,
+            position=("f", [v for x, y in corners for v in (x, y, 0)]),
+            tex_coords=(
+                "f",
+                [v for x, y in corners for v in (x / GRAIN_METRES, y / GRAIN_METRES, 0)],
+            ),
+            colors=("Bn", (255,) * 16),
+            translate=("f", (0,) * 12),
+            scale=("f", (1,) * 8),
+            rotation=("f", (0,) * 4),
+        )
+        points, colors, triangles = Lines(track, theme).triangles()
+        if not len(points):
+            return
+        program = pyglet.shapes.get_default_shader()
+        group = pyglet.shapes._ShapeGroup(*blend, program, pyglet.graphics.Group(1))
+        program.vertex_list_indexed(
+            len(points),
+            gl.GL_TRIANGLES,
+            triangles.ravel().tolist(),
+            self.batch,
+            group,
+            position=("f", points.ravel().tolist()),
+            translation=("f", (0,) * 2 * len(points)),
+            zposition=("f", (0,) * len(points)),
+            rotation=("f", (0,) * len(points)),
+            colors=("Bn", colors.ravel().tolist()),
+        )
+
+
 class WorldView:
     def __init__(self, car: Car, theme: Theme) -> None:
         self.theme = theme
@@ -85,6 +134,11 @@ class WorldView:
         self.painter = ThreadPoolExecutor(1, thread_name_prefix="painter")
         self.painting: tuple[tuple[str, ...], Future[Baked]] | None = None
         self.track_batch = pyglet.graphics.Batch()
+        self.lines: RoadLines | None = None
+        self.grain = mipmapped(grain_picture())
+        gl = pyglet.gl
+        for side in (gl.GL_TEXTURE_WRAP_S, gl.GL_TEXTURE_WRAP_T):
+            gl.glTexParameteri(self.grain.target, side, gl.GL_REPEAT)
         self.prop_batch = pyglet.graphics.Batch()
         self.tyre_marks = TyreMarks()
         self.props: list[tuple[pyglet.sprite.Sprite, pyglet.sprite.Sprite]] = []  # shadow, prop
@@ -112,6 +166,7 @@ class WorldView:
         """Show the track with its slippery patches. It is painted once, in the background,
         since a big one takes seconds; until then a rough sketch of it shows."""
         self.tyre_marks.clear()
+        self.lines = RoadLines(track, self.theme, self.grain)
         r, g, b = (c / 255 for c in self.theme.background)
         pyglet.gl.glClearColor(r, g, b, 1.0)
         if self.painting is not None:
@@ -154,6 +209,8 @@ class WorldView:
         self._take_painting()
         window.view = metres_to_pixels(camera, window.width, window.height)
         self.track_batch.draw()
+        if self.lines is not None:
+            self.lines.batch.draw()
         slide = 0.0 if scene.slide is None else float(scene.slide[focus])
         x, y, yaw = (float(v[focus]) for v in (scene.x, scene.y, scene.yaw))
         self.tyre_marks.follow(x, y, yaw, slide, self.params)
