@@ -10,6 +10,7 @@ from sdc.general.learner import Learner, LearnerSettings, Seen  # noqa: E402
 from sdc.general.memory import Memory  # noqa: E402
 from sdc.gpu.env import GpuEnv  # noqa: E402
 from sdc.gpu.sac import SAC, Batch, share_out  # noqa: E402
+from sdc.settings import SettingsError  # noqa: E402
 from sdc.simulator.car import Car  # noqa: E402
 from sdc.simulator.random_tracks import TrackPool  # noqa: E402
 from sdc.simulator.settings import EnvSettings  # noqa: E402
@@ -198,3 +199,13 @@ def test_the_model_of_the_world_learns_what_actions_lead_to() -> None:
         np.asarray(r["x_next"][:, 4, 0] - r["x"][:, 0, 0]), abs=0.2
     )
     assert np.asarray(guess[4, :, 1]) == pytest.approx(np.asarray(r["reward"][:, 4]), abs=0.2)
+
+
+def test_it_learns_slower_and_slower_until_the_end_of_practice() -> None:
+    settings = REMEMBERS.replace(last_rate=0.1, updates_per_batch=1.0)
+    learner = Learner(tasks.Pendulum(8), settings, steps=3200)
+    rate = learner.sac.learning_rate
+    assert float(rate(0)) == pytest.approx(3e-4) and float(rate(100)) == pytest.approx(3e-5)
+    learner.run(400, tests=1)
+    with pytest.raises(SettingsError):
+        SMALL.replace(last_rate=0.0)

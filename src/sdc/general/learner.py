@@ -32,6 +32,7 @@ class LearnerSettings(Settings):
     batch: int = 2048
     updates_per_batch: float = 8.0  # times each step is learned from, on average
     learning_rate: float = 3e-4
+    last_rate: float = 1.0  # share of it left at the end of practice, falling all along
     gamma: float = 0.99
     tries_kept: float = 2.0  # how many whole tries of every copy the replay holds
     most_kept: int = 2_000_000  # steps
@@ -48,6 +49,8 @@ class LearnerSettings(Settings):
     def validate(self) -> None:
         if self.looks < 1 or self.batch < 1 or self.updates_per_batch <= 0:
             raise SettingsError("looks, batch and updates_per_batch must be positive")
+        if not 0 < self.last_rate <= 1:
+            raise SettingsError("last_rate must be above 0 and at most 1")
         if self.memory and not 1 <= self.ahead <= self.stretch:
             raise SettingsError("ahead must be from 1 to the length of a stretch")
         if self.memory and (self.looks > 1 or self.batch % self.stretch or self.lead_in < 0):
@@ -76,9 +79,14 @@ class Seen:
 
 class Learner:
     def __init__(
-        self, task: Task, settings: LearnerSettings | None = None, exam: Task | None = None
+        self,
+        task: Task,
+        settings: LearnerSettings | None = None,
+        exam: Task | None = None,
+        steps: int = 0,
     ) -> None:
-        """`exam` is the task it is tested on, such as roads it never practised on."""
+        """`exam` is the task it is tested on, such as roads it never practised on. `steps` is how
+        long it will practise, for `last_rate`."""
         self.task, self.exam, self.s = task, exam or task, settings or LearnerSettings()
         s, n = self.s, task.copies
         self.inputs = (task.senses + task.actions) * s.looks  # each moment with the last action
@@ -86,7 +94,12 @@ class Learner:
             max(int(task.max_steps * s.tries_kept), 2 * s.batch // n + 2, s.lead_in + s.stretch),
             s.most_kept // n,
         )
-        self.memory = Memory(self.inputs, task.actions, s.memory, s.ahead) if s.memory else None
+        lessons = int(steps * s.updates_per_batch / s.batch) if s.last_rate < 1 else 0
+        self.memory = (
+            Memory(self.inputs, task.actions, s.memory, s.ahead, s.last_rate, lessons)
+            if s.memory
+            else None
+        )
         sac = SACSettings(
             gamma=s.gamma,
             learning_rate=s.learning_rate,
@@ -95,7 +108,8 @@ class Learner:
             initial_alpha=s.first_alpha,
         )
         self.sac = SAC(
-            self.inputs + s.memory, sac, average_critics=True, beta2=0.95,
+            self.inputs + s.memory, sac, s.learning_rate * s.last_rate, lessons,
+            average_critics=True, beta2=0.95,
             entropy_reward=s.entropy_reward, controls=task.actions,
             unit_weights=s.unit_weights, atoms=s.atoms,
         )  # fmt: skip

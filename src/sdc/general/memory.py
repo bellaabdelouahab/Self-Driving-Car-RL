@@ -14,12 +14,26 @@ import optax
 from sdc.drivers.memory import FEEL_SCALE
 from sdc.gpu import memory as lstm
 
+RATE = 1e-3  # how fast it learns
+
 
 class Memory:
-    def __init__(self, inputs: int, actions: int, units: int, ahead: int = 1) -> None:
-        """`ahead` is how many steps into the future it guesses."""
+    def __init__(
+        self,
+        inputs: int,
+        actions: int,
+        units: int,
+        ahead: int = 1,
+        last_rate: float = 1.0,
+        lessons: int = 0,
+    ) -> None:
+        """`ahead` is how many steps into the future it guesses. Over that many `lessons`, its
+        learning rate falls to the share `last_rate`."""
         self.inputs, self.actions, self.units, self.ahead = inputs, actions, units, ahead
-        self.opt = optax.chain(optax.clip_by_global_norm(1.0), optax.adam(1e-3))
+        rate: float | optax.Schedule = RATE
+        if lessons:
+            rate = optax.cosine_decay_schedule(RATE, lessons, alpha=last_rate)
+        self.opt = optax.chain(optax.clip_by_global_norm(1.0), optax.adam(rate))
 
     def start(self, key: jax.Array, copies: int) -> dict[str, Any]:
         k1, k2, k3 = jax.random.split(key, 3)

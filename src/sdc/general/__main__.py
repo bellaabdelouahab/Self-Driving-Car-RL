@@ -5,6 +5,7 @@ Adds one line of JSON per run: the task, the kind of memory, the seed, and every
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import time
 from pathlib import Path
@@ -68,7 +69,10 @@ def main() -> None:
             for kind in args.kinds:
                 began = time.time()
                 learner = Learner(
-                    task, LearnerSettings().replace(**{**KINDS[kind], **args.change}), exam
+                    task,
+                    LearnerSettings().replace(**{**KINDS[kind], **args.change}),
+                    exam,
+                    args.steps or steps,
                 )
                 tests = learner.run(args.steps or steps, seed, args.tests)
                 row = {"task": Path(name).stem, "kind": kind, "seed": seed, "tests": tests}
@@ -82,6 +86,7 @@ def main() -> None:
                     learner.save(args.save / f"{Path(name).stem}_{kind}{told}_{seed}.npz")
                 # the next run needs the room this one took on the GPU
                 del learner
+                gc.collect()
                 jax.clear_caches()  # type: ignore[no-untyped-call]
 
 
