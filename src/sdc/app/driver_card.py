@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -53,10 +54,9 @@ BUILTIN = {
 
 def title(name: str) -> str:
     """A run's name the way a person would write it."""
-    try:  # one trained here is named after when it started
-        return f"{datetime.strptime(name, 'trained-%Y%m%d-%H%M%S'):%d %b, %H:%M}"
-    except ValueError:
-        pass
+    for kind, shown in (("trained", ""), ("drawn", "Drawn ")):  # named after when it was made
+        with suppress(ValueError):
+            return shown + f"{datetime.strptime(name, kind + '-%Y%m%d-%H%M%S'):%d %b, %H:%M}"
     words = name.replace("_", " ").strip()
     return words[:1].upper() + words[1:]
 

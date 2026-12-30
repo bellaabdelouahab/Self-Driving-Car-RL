@@ -49,10 +49,12 @@ log = logging.getLogger(__name__)
 # stays too hard is left after so many exams
 DRIVES_TO_JUDGE = 20
 MOST_EXAMS = 4
+WATCHED = 4.0  # times real time, for an exam that someone asked to see
 
 Report = Callable[[str, dict[str, Any]], None]
 # what someone changed while it trains: ("car", (tuning, whether the tyres can slide)),
-# ("tracks", the settings that say what to practise on) or ("steps", how long to train)
+# ("tracks", the settings that say what to practise on), ("steps", how long to train),
+# ("next track", None) or ("exam", None)
 Change = tuple[str, Any]
 
 
@@ -204,12 +206,15 @@ class Trainer:
         report: Report | None = None,
         pace: Callable[[], float] | None = None,
         changes: Callable[[], Iterable[Change]] = tuple,
+        hurry: Callable[[], bool] | None = None,
     ) -> None:
         """Train until `transitions` or `stop()`.
 
         `report(kind, data)` tells the app what is going on: "start", "track", "frame" (where
         the cars are), "log", "eval" and "done". `pace()` is how many times real time to run
         at, 0 for as fast as possible. `changes()` is what was changed since the last step.
+
+        With `hurry` it takes one more exam before it saves, unless `hurry()` says to skip it.
         """
         s = self.settings
         self.report = report or (lambda kind, data: None)
@@ -219,6 +224,8 @@ class Trainer:
         self.stats = dict.fromkeys(self.agent.STATS, float("nan"))
         self.updates_owed = 0.0
         self.exams_here = 0  # since practice moved to this track
+        self.examined_at = -1  # transitions
+        skip = hurry or stop
         throttle = Throttle(self.env.agent_dt)
         obs, context = self.env.reset(), self.env.context
 
@@ -229,6 +236,10 @@ class Trainer:
                 elif kind == "steps":
                     self.keep_settings(transitions=value)
                     self.report("goal", {"goal": value})
+                elif kind == "exam":
+                    self._evaluate(skip, pace, WATCHED)
+                elif kind == "next track":
+                    obs = self._change_track(self._another_track())
                 else:
                     obs = self._practise_on(value)
                 context = self.env.context
@@ -258,7 +269,7 @@ class Trainer:
                 if self.settings.new_track == "lap" and self.progress.can_lap():
                     obs, context = self._change_track(), self.env.context
             if self.transitions >= self.next_eval:
-                if self._evaluate(stop) is None:
+                if self._evaluate(skip) is None:
                     break  # stopped in the middle: it's done again after a resume
                 self.next_eval += s.eval_every
                 self.exams_here += 1
@@ -269,6 +280,10 @@ class Trainer:
                 self.checkpoint()
                 self.next_checkpoint += s.checkpoint_every
 
+        unseen = self.transitions not in (self.examined_at, self.started_at)
+        if hurry is not None and unseen and not hurry():
+            self._evaluate(hurry, pace, WATCHED)
+        self.report("saving", {})
         self.checkpoint()
         self.report("done", {"transitions": self.transitions})
 
@@ -297,11 +312,19 @@ class Trainer:
         if track is None:
             self.exams_here = 0
             self.progress.last_laps.clear()
-            others = [t for t in self.pool.tracks if t is not self.env.track]
-            if self.settings.new_track == "lap" and others:
-                track = others[int(self.env.rng.integers(len(others)))]
+            if self.settings.new_track == "lap":
+                track = self._another_track()
         self.progress.running[:] = 0.0
-        return self.env.reset(track=track)
+        before = self.env.track
+        obs = self.env.reset(track=track)
+        if self.env.track is not before:
+            self.report("moved", {})
+        return obs
+
+    def _another_track(self) -> Track | None:
+        """One it isn't on now; None if there is just one."""
+        others = [t for t in self.pool.tracks if t is not self.env.track]
+        return others[int(self.env.rng.integers(len(others)))] if others else None
 
     def _what_happened(
         self, obs: np.ndarray, context: np.ndarray, action: np.ndarray, out: Step
@@ -337,9 +360,23 @@ class Trainer:
         self.report("log", row)
         log.info(" ".join(f"{k}={v}" for k, v in row.items()))
 
-    def _evaluate(self, stop: Callable[[], bool] = lambda: False) -> EvalResult | None:
-        """The exam. None if it was stopped halfway."""
+    def _evaluate(
+        self,
+        stop: Callable[[], bool] = lambda: False,
+        pace: Callable[[], float] | None = None,
+        speed: float = 0.0,
+    ) -> EvalResult | None:
+        """The exam. None if it was stopped halfway. `speed` as in `run`; `pace` is only asked
+        so that it waits while the app is paused."""
         s = self.settings
+        throttle = Throttle(self.env.agent_dt)
+
+        def watch(env: BatchedEnv) -> None:
+            if pace is not None:
+                pace()
+            self._show_cars(watching=speed > 0, exam=env)
+            throttle.wait(speed)
+
         recorder = EvalRecorder() if s.keep_episodes else None
         result = evaluate(
             self.agent,
@@ -352,12 +389,13 @@ class Trainer:
             recorder,
             s.safety,
             self.env.condition.tuning,
-            watch=lambda env: self._show_cars(watching=False, exam=env),
+            watch=watch,
         )
         if result is None:
             return None
         if recorder is not None:
             recorder.save(self.folder / "episodes" / f"{self.transitions}.npz")
+        self.examined_at = self.transitions
         row = {"transitions": self.transitions, **result.as_row()}
         add_row(self.folder / "eval.csv", row)
         log.info("eval at %d: %s", self.transitions, result.as_row())
@@ -389,7 +427,7 @@ class Trainer:
         st = env.state
         if env.track is not self._shown_track:
             self._shown_track = env.track
-            self.report("track", {"spec": env.track.spec})
+            self.report("track", {"spec": env.track.spec, "testing": exam is not None})
         if not watching and time.perf_counter() - self._shown_at <= 0.05:
             return
         self._shown_at = time.perf_counter()

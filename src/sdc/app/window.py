@@ -68,6 +68,7 @@ CHASE_VIEW = 15.0  # metres of track the window's height shows when the chase vi
 NO_LIMIT = 1e6  # seconds
 GOOD_TYRES = 1.1  # friction of the tyres on the car you drive
 UNNAMED = "trained-"  # what a training is called, with the date, until it gets a name
+SURE = 1.5  # seconds before another click on Stop can throw the last minutes away
 TEST_EVERY = 20_000  # steps; often, to see it get better
 RANDOM_TRACKS = 32  # how many a training makes for itself
 MOST_OWED = 3  # steps to catch up on; a computer that is slower than that runs slower
@@ -109,6 +110,7 @@ class Window(pyglet.window.Window):
         self.train_settings = train_settings
         self.goal: RewardWeights = GOALS["Race"][0]
         self.train_tracks = "Random"  # see _practice_tracks
+        self.practice_track: Track | None = None  # where the training is, also during an exam
         self.new_track = "exam"  # when practice moves to another one, see TrainSettings
         self.train_together = False
         self.train_slides = False  # do the tyres of the cars training slide?
@@ -435,12 +437,15 @@ class Window(pyglet.window.Window):
     # --- training ---
 
     def toggle_training(self) -> None:
-        """Start, stop, or if it's already stopping: stop without waiting for it to save."""
+        """Start, or stop: the first click ends with an exam, the second one skips that and the
+        third doesn't wait for it to save."""
         if self.training is None:
             self._start_training()
         elif not self.training.stop_asked:
+            self.training.finish()
+        elif not self.training.saving_since:
             self.training.stop()
-        else:
+        elif time.monotonic() - self.training.saving_since > SURE:
             self.training.kill()
             name = self.training.folder.name
             self.training.ended = f"{name}: stopped without saving the last minutes"
@@ -499,7 +504,7 @@ class Window(pyglet.window.Window):
         self._follow_new_training(training)
 
     def _follow_new_training(self, training: LocalTraining) -> None:
-        self.training, self.unnamed = training, None
+        self.training, self.unnamed, self.practice_track = training, None, None
         training.pause(self.paused)
         self.train_status = ""
         self._layout_ui()  # the bar at the top makes room for the card
@@ -538,6 +543,19 @@ class Window(pyglet.window.Window):
         self.training.practise_on(changes)
         self.track_status = "moving the cars there" + (" once you unpause" * self.paused)
 
+    def practise_elsewhere(self) -> None:
+        """Another track, right now."""
+        if self.training is None:
+            return
+        if self.train_tracks == "This one":  # it knows no other
+            self.generate_track()
+        else:
+            self.training.next_track()
+
+    def test_now(self) -> None:
+        if self.training is not None and self.training.phase != "test drive":
+            self.training.test_now()
+
     def set_train_steps(self, steps: int) -> None:
         self.train_steps = steps
         if self.training is not None:
@@ -570,7 +588,7 @@ class Window(pyglet.window.Window):
     def keep_this_track(self) -> None:
         """Practise only on the track the training is on now, and add it to yours."""
         ids = [t.spec.id for t in self.tracks]
-        track = self.scene.track
+        track = self.practice_track or self.scene.track
         if track.spec.id not in ids:
             self.tracks.append(track)
             ids.append(track.spec.id)
@@ -584,6 +602,8 @@ class Window(pyglet.window.Window):
                 self.scene = replace(self.scene, angles=data["angles"], mount=data["mount"])
             elif kind == "track":
                 self.scene = replace(self.scene, track=Track(data["spec"]))
+                if not data["testing"]:
+                    self.practice_track = self.scene.track
                 self._show_track()
                 self.track_status = ""
                 if not self.draw_tool.active:

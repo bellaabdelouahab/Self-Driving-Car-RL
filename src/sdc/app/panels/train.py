@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from sdc.app.driver_card import title
 from sdc.app.fields import NameBox, Pick
-from sdc.app.layout import Column, Shown
+from sdc.app.layout import Column, Row, Shown
 from sdc.app.live_training import FOREVER
 from sdc.app.menu import Tab
 from sdc.app.panels.common import car_count, more, note, speed_slider, starts
@@ -18,6 +18,7 @@ from sdc.app.widgets import (
     SMALL,
     WARN,
     BigButton,
+    Button,
     Label,
     Slider,
     Spacer,
@@ -112,7 +113,23 @@ def train_tab(w: Window) -> Tab:
     def start_together(on: bool) -> None:
         w.train_together = on
 
+    def drawn() -> list[int]:
+        """Which of the tracks are yours."""
+        return [i for i, t in enumerate(w.tracks) if not t.spec.id.startswith("gen-")]
+
+    def places() -> list[str]:
+        return [*TRACKS.values(), *(title(w.tracks[i].spec.id) for i in drawn())]
+
+    def place_index() -> int:
+        if w.train_tracks == "This one" and w.track_index in drawn():
+            return len(TRACKS) + drawn().index(w.track_index)
+        return list(TRACKS).index(w.train_tracks)
+
     def pick_tracks(i: int) -> None:
+        if i >= len(TRACKS):
+            w.pick_track(drawn()[i - len(TRACKS)])
+            w.train_tracks = "This one"
+            return
         tracks = list(TRACKS)[i]
         if tracks == "This one" and w.training is not None:
             w.keep_this_track()
@@ -145,7 +162,8 @@ def train_tab(w: Window) -> Tab:
 
     def update() -> None:
         top.set(w.top_speed)
-        where.set(list(TRACKS).index(w.train_tracks))
+        if where.offer(places(), place_index()):
+            w.menu_changed()
         when.show(w.train_tracks != "This one")
         goal.set(goal_index())
         about.text = "your own mix: move the sliders"
@@ -162,7 +180,7 @@ def train_tab(w: Window) -> Tab:
             w.menu.start_typing(name)
         ask.show(asking)
         if asking:
-            about_name = "without a name it is called after today's date"
+            about_name = "without a name it keeps the date"
             progress.text = (
                 f"{w.train_status}\n{about_name}"  # always two lines, or the panel jumps
             )
@@ -170,6 +188,8 @@ def train_tab(w: Window) -> Tab:
         choose.show(training is None)
         new.show(training is None and saved is None)
         live.show(training is not None or saved is None)
+        if training is None:
+            buttons.show(False)
         now = w.saved.index(saved) + 1 if saved in w.saved else 0
         moved = first.offer(starts_with(), now)
         if length.offer(list(map(step_name, lengths())), lengths().index(w.train_steps)) or moved:
@@ -193,10 +213,17 @@ def train_tab(w: Window) -> Tab:
                 "it takes the wheel and joins the Driver list"
             )
             return
-        start.set_text("Saving...  click to stop now" if training.stop_asked else "Stop training")
+        busy = training.stop_asked != 0
+        buttons.show(not busy)
+        if training.saving_since:
+            start.set_text("Saving...  click to stop now")
+        else:
+            start.set_text("Last test...  click to skip" if busy else "Stop training")
         minutes, seconds = divmod(int(time.monotonic() - training.started), 60)
         best = training.numbers.get("best")
-        tested = f"best so far: {best:.1f} laps on a test track" if best else "not tested yet"
+        tested = (
+            f"best so far: {max(best, 0):.1f} laps on a test track" if best else "not tested yet"
+        )
         progress.text = f"training for {minutes} min {seconds:02d} s\n{w.train_status or tested}"
 
     def lengths() -> list[int]:
@@ -215,9 +242,7 @@ def train_tab(w: Window) -> Tab:
     length = Pick("Train for", list(map(step_name, lengths())),
                   lengths().index(w.train_steps), pick_length)  # fmt: skip
     first = Pick("Start with", starts_with(), 0, pick_start)
-    where = Pick(
-        "Practise on", list(TRACKS.values()), list(TRACKS).index(w.train_tracks), pick_tracks
-    )
+    where = Pick("Practise on", places(), place_index(), pick_tracks)
     seen = Pick("Cars you see", [str(n or "All") for n in CARS_SHOWN],
                 CARS_SHOWN.index(w.train_shown), show_cars)  # fmt: skip
     # a saved training keeps its goal and cars; its track and car can change once it runs
@@ -235,7 +260,9 @@ def train_tab(w: Window) -> Tab:
     name = NameBox(LONGEST_NAME, give_name)
     question = Label("Saved. What should it be called?")
     ask = Shown(Column(question, name, BigButton("Done", give_name)), False, w.menu_changed)
-    live = Shown(Column(where, top), True, w.menu_changed)
+    now_buttons = Row(Button("New track", w.practise_elsewhere), Button("Test now", w.test_now))
+    buttons = Shown(now_buttons, False, w.menu_changed)
+    live = Shown(Column(where, buttons, top), True, w.menu_changed)
     options = more(w, Column(when, starts(w.train_together, start_together), seen))
     rest = Shown(Column(choose, new, live, length, Spacer(), start), True, w.menu_changed)
     after = Shown(options, True, w.menu_changed)

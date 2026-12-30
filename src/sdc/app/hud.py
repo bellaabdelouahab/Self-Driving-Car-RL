@@ -240,8 +240,9 @@ def hud_info(w: Window) -> HudInfo:
         track = f"test {p.track + 1} of {len(p.episodes)}"
     elif w.training is not None:
         now, timing = 0.0, None
-        role, detail = "Learning", copies
-        track = "practice"
+        testing = w.training.phase in ("test drive", "last test")
+        role, detail = "Taking a test" if testing else "Learning", copies
+        track = "test" if testing else "practice"
     elif w.human and i == 0:
         role, detail = "You", "arrows and Space"
     elif w.agent is not None:

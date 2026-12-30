@@ -275,6 +275,34 @@ def test_an_exam_can_be_watched(tmp_path):
     assert all(len(f["x"]) == 2 for f in frames if f["testing"])  # the exam's own cars
 
 
+def test_it_takes_a_last_exam_unless_told_to_hurry(tmp_path):
+    for hurry, exams in ((False, 1), (True, 0)):
+        trainer = Trainer(tmp_path / f"run {hurry}", tiny_run(transitions=10**6))
+        kinds: list[str] = []
+        trainer.run(
+            stop=lambda t=trainer: t.transitions >= 300,
+            report=lambda kind, data, k=kinds: k.append(kind),
+            hurry=lambda h=hurry: h,
+        )
+        assert kinds.count("eval") == exams and kinds[-2:] == ["saving", "done"]
+
+
+def test_an_exam_and_another_track_when_asked(tmp_path):
+    trainer = Trainer(tmp_path / "run", tiny_run(transitions=300).replace(train_tracks=3))
+    todo: list[list] = [[("exam", None)], [("next track", None)]]
+    kinds: list[str] = []
+    before = []
+
+    def changes():
+        before.append(trainer.env.track)
+        return todo.pop(0) if todo else []
+
+    trainer.run(report=lambda kind, data: kinds.append(kind), changes=changes)
+    assert kinds.count("eval") == 1 and kinds.index("eval") < kinds.index("moved")
+    assert before[1] is before[0]  # practice goes on where it was after the exam
+    assert before[2] is not before[1]
+
+
 def test_the_best_driver_is_the_best_with_the_car_as_it_is_now(tmp_path):
     trainer = Trainer(tmp_path / "run", tiny_run(transitions=10**6))
     trainer._evaluate()

@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 STOP_WAIT = 60.0  # seconds a stopping run gets to save before it's killed
 
+MOVED_SHOWN = 4.0  # seconds that the card says there is a new track
 FOREVER = 10**12  # steps: train until someone stops it
 
 Message = tuple[str, dict[str, Any]]
@@ -43,6 +44,7 @@ def _work(
     wishes: Any,
     paused: Any,
     stopping: Any,
+    hurrying: Any,
 ) -> None:
     def report(kind: str, data: dict[str, Any]) -> None:
         # frames are only a view and can be dropped; everything else must arrive
@@ -71,7 +73,7 @@ def _work(
             if env:
                 base = base.replace(env=base.env.replace(**env))
             trainer = Trainer(Path(folder), base.replace(**overrides) if overrides else base)
-        trainer.run(stop=stopping.is_set, report=report, pace=pace, changes=changes)
+        trainer.run(stopping.is_set, report, pace, changes, hurrying.is_set)
     except Exception as e:
         report("error", {"message": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()})
 
@@ -111,6 +113,7 @@ class LocalTraining:
         self.wishes.cancel_join_thread()  # a child that has quit reads no more of them
         self.paused: Any = ctx.Event()
         self.stopping: Any = ctx.Event()
+        self.hurrying: Any = ctx.Event()  # skip the exam, just save
         args = (
             str(folder),
             settings.to_dict() if settings else None,
@@ -120,9 +123,12 @@ class LocalTraining:
             self.wishes,
             self.paused,
             self.stopping,
+            self.hurrying,
         )
         self.started = time.monotonic()
         self.stop_asked = 0.0  # when Stop was pressed
+        self.saving_since = 0.0
+        self.moved_at = -MOVED_SHOWN  # when practice last went to another track
         self.phase = "getting ready"
         self.numbers: dict[str, Any] = {}  # the latest, by the names the trainer uses
         self.tests = [row["laps"] for row in tests_of(folder)]  # laps in each test so far
@@ -148,10 +154,14 @@ class LocalTraining:
             elif kind == "goal":
                 self.numbers["goal"] = data["goal"]
             elif kind == "frame":
-                if not self.stop_asked:
-                    self.phase = "test drive" if data["testing"] else "learning"
+                if not self.saving_since:
+                    self.phase = self._doing(data["testing"])
                 for name in ("transitions", "episodes", "epsilon"):
                     self.numbers[name] = data[name]
+            elif kind == "moved":
+                self.moved_at = time.monotonic()
+            elif kind == "saving":
+                self.phase, self.saving_since = "saving", self.saving_since or time.monotonic()
             elif kind == "log":
                 self.numbers["laps"] = data["laps"]
             elif kind == "eval":
@@ -162,17 +172,24 @@ class LocalTraining:
                     f"{data['crash_rate']:4.0%} crashed   best: {max(data['best'], 0):.1f} laps"
                 )
             elif kind == "done":
-                self.ended = f"{self.folder.name}: saved at {data['transitions']:,} steps"
-                say(self.ended)
+                self.ended = f"saved at {data['transitions']:,} steps"
+                say(f"{self.folder.name}: {self.ended}")
             elif kind == "error":
                 self.ended = f"{self.folder.name} failed: {data['message'][:60]}"
                 print(data["trace"])
-        if self.stop_asked and self.alive and time.monotonic() - self.stop_asked > STOP_WAIT:
+        saving = time.monotonic() - self.saving_since if self.saving_since else 0.0
+        if self.alive and saving > STOP_WAIT:
             self.kill()
             self.ended = f"{self.folder.name}: saving took too long, stopped without it"
         if not self.alive and not self.ended:  # died without a word
             self.ended = f"{self.folder.name}: training quit (exit {self.process.exitcode})"
         return news
+
+    def _doing(self, testing: bool) -> str:
+        if testing:
+            return "last test" if self.stop_asked else "test drive"
+        moved = time.monotonic() - self.moved_at < MOVED_SHOWN
+        return "new track" if moved else "learning"
 
     def lines(self) -> list[tuple[str, str]]:
         """The training card: a name and a value per line."""
@@ -206,6 +223,13 @@ class LocalTraining:
         """`tracks`: the TrainSettings fields that say which."""
         self.wishes.put(("tracks", tracks))
 
+    def next_track(self) -> None:
+        self.wishes.put(("next track", None))
+
+    def test_now(self) -> None:
+        """Take the exam now; practice goes on after it where it was."""
+        self.wishes.put(("exam", None))
+
     def train_for(self, steps: int) -> None:
         """It stops, and saves, after this many steps from its start."""
         self.wishes.put(("steps", steps))
@@ -224,10 +248,17 @@ class LocalTraining:
             self.process.terminate()
             self.process.join(5)
 
+    def finish(self) -> None:
+        """Stop learning, take a last exam and save."""
+        self.stop_asked = time.monotonic()
+        self.stopping.set()
+        self.paused.clear()
+
     def stop(self, wait: float = 0.0) -> None:
-        """Ask the run to stop; it checkpoints first, so give it `wait` seconds to finish."""
+        """Save and stop, without an exam. Saving takes a while: give it `wait` seconds."""
         self.stop_asked = self.stop_asked or time.monotonic()
-        self.phase = "saving"
+        self.phase, self.saving_since = "saving", self.saving_since or time.monotonic()
+        self.hurrying.set()
         self.stopping.set()
         self.paused.clear()
         deadline = time.monotonic() + wait
