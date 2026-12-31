@@ -13,6 +13,7 @@ import json
 import math
 import shutil
 import zipfile
+from contextlib import suppress
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
@@ -134,6 +135,7 @@ class RunInfo:
     weights: dict[str, float]
     goal: int
     evals: list[dict[str, float]]  # eval.csv rows
+    best_at: int | None = None  # the exam its driver was picked by; older runs: not saved
 
     @property
     def transitions(self) -> int:
@@ -141,7 +143,8 @@ class RunInfo:
 
     @property
     def best(self) -> dict[str, float] | None:
-        return max(self.evals, key=lambda row: row["laps"]) if self.evals else None
+        picked = [row for row in self.evals if row["transitions"] == self.best_at]
+        return max(picked or self.evals, key=lambda row: row["laps"], default=None)
 
     def recorded(self) -> list[int]:
         """Transitions at which evaluation episodes were saved, oldest first."""
@@ -155,6 +158,8 @@ class RunInfo:
 
     def best_recording(self) -> int | None:
         """The transitions of its best exam that was recorded."""
+        if self.best_at in self.recorded():
+            return self.best_at
         laps = {int(row["transitions"]): row["laps"] for row in self.evals}
         return max(self.recorded(), key=lambda at: laps.get(at, -1.0), default=None)
 
@@ -208,6 +213,9 @@ def read_run(folder: Path) -> RunInfo:
     except (OSError, ValueError) as e:
         raise SettingsError(f"{folder.name} has no readable settings.json") from e
     env = settings.get("env", {})
+    best_at = None
+    with suppress(OSError, ValueError):
+        best_at = json.loads((folder / "best.json").read_text()).get("best_at")
     weights = {k: v for k, v in env.get("rewards", {}).items() if k != "schema"}
     return RunInfo(
         folder.name,
@@ -217,6 +225,7 @@ def read_run(folder: Path) -> RunInfo:
         weights,
         int(settings.get("transitions", 0)),
         tests_of(folder),
+        best_at,
     )
 
 
@@ -230,6 +239,15 @@ class SavedTraining:
     best: float | None  # laps
     settings: dict[str, Any]
     tuning: dict[str, float]  # the car it was learning with
+
+
+def laps_of_best(best: dict[str, Any], by: str) -> float | None:
+    """The laps of a run's best driver, from what is saved about it; None without an exam.
+    Older runs saved just the score it was picked by."""
+    if not math.isfinite(best["best"]):
+        return None
+    laps = best.get("best_laps")
+    return best["best"] if laps is None and by == "laps" else laps
 
 
 def saved_trainings(root: Path) -> list[SavedTraining]:
@@ -246,7 +264,7 @@ def saved_trainings(root: Path) -> list[SavedTraining]:
         except (OSError, ValueError, KeyError):
             continue
         if settings.get("jax") is None:
-            best = state["best"] if math.isfinite(state["best"]) else None
+            best = laps_of_best(state, settings.get("best_by", "laps"))
             run = SavedTraining(folder.name, folder, steps, best, settings, state.get("tuning", {}))
             found.append((checkpoint.stat().st_mtime, run))
     return [run for _, run in sorted(found, key=lambda pair: -pair[0])]

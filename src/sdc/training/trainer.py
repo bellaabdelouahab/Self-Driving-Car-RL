@@ -26,12 +26,13 @@ from sdc.settings import SettingsError
 from sdc.simulator.car import Car
 from sdc.simulator.car_condition import Tuning
 from sdc.simulator.env import DISCRETE_ACTIONS, BatchedEnv, Step
+from sdc.simulator.rewards import RewardWeights
 from sdc.simulator.safety_brake import guard
 from sdc.simulator.track import Track
 from sdc.training.demos import load_demos
 from sdc.training.evaluate import CRASHES, EvalResult, evaluate
 from sdc.training.goals import Curriculum
-from sdc.training.library import EvalRecorder
+from sdc.training.library import EvalRecorder, laps_of_best
 from sdc.training.run_folder import (
     add_row,
     exam_tracks,
@@ -48,13 +49,14 @@ log = logging.getLogger(__name__)
 # with `new_track` "lap": a track is learnt when this many drives average a lap, and one that
 # stays too hard is left after so many exams
 DRIVES_TO_JUDGE = 20
+FEW_TRIES = 5  # too few to say how much of a track is solved
 MOST_EXAMS = 4
 WATCHED = 4.0  # times real time, for an exam that someone asked to see
 
 Report = Callable[[str, dict[str, Any]], None]
 # what someone changed while it trains: ("car", (tuning, whether the tyres can slide)),
 # ("tracks", the settings that say what to practise on), ("steps", how long to train),
-# ("next track", None) or ("exam", None)
+# ("next track", None), ("exam", None), ("exam every", steps) or ("rewards", RewardWeights)
 Change = tuple[str, Any]
 
 
@@ -120,6 +122,8 @@ class Progress:
     def __init__(self, cars: int) -> None:
         self.running = np.zeros(cars)  # reward so far in the drives still going
         self.last_laps: deque[float] = deque(maxlen=DRIVES_TO_JUDGE)
+        self.tries: deque[bool] = deque(maxlen=max(DRIVES_TO_JUDGE, cars))
+        self.lapped = np.zeros(cars, dtype=bool)  # in the drive still going
         self.clear()
 
     def clear(self) -> None:
@@ -128,6 +132,12 @@ class Progress:
     def add(self, out: Step, track_length: float) -> None:
         self.running += out.reward
         done = out.terminated | out.truncated
+        # a try counts as soon as it makes the lap: good drives take a minute to end
+        first_lap = (out.episode_progress >= track_length) & ~self.lapped
+        self.tries.extend([True] * int(first_lap.sum()))
+        self.lapped |= first_lap
+        self.tries.extend([False] * int((done & ~self.lapped).sum()))
+        self.lapped[done] = False
         for i in np.flatnonzero(done):
             self.recent["return"].append(self.running[i])
             laps = out.episode_progress[i] / track_length
@@ -135,6 +145,16 @@ class Progress:
             self.last_laps.append(laps)
             self.recent["crash"].append(float(out.end[i] in CRASHES))
         self.running[done] = 0.0
+
+    def restart(self, new_track: bool) -> None:
+        """Every car starts again, maybe on another track."""
+        self.running[:], self.lapped[:] = 0.0, False
+        if new_track:
+            self.tries.clear()
+
+    def cleared(self) -> float | None:
+        """The share of the last tries on this track that made it all the way round."""
+        return float(np.mean(self.tries)) if len(self.tries) >= FEW_TRIES else None
 
     def can_lap(self) -> bool:
         """The last drives made a full lap on average."""
@@ -157,8 +177,11 @@ class Trainer:
         self.curriculum: Curriculum | None = None
         self._set_goal()
         self.best = -np.inf
-        self.best_car: list[float] | None = None  # the car that score was driven with
+        self.best_laps: float | None = None  # what the best driver did in its exam
+        self.best_at: int | None = None  # transitions
+        self.best_car: list[float] | None = None  # the car it was driven with
         self.episodes = 0
+        self.progress = Progress(self.env.n)
         self.report: Report = lambda kind, data: None
         self._shown_track: Track | None = None
         self._shown_at = 0.0
@@ -180,8 +203,7 @@ class Trainer:
         """What the driver is rewarded for: the run's own weights, or with a generalist
         different ones for each drive (goals.py)."""
         s = self.settings
-        fixed = s.env.rewards.vector()
-        self.weights = lambda n: np.tile(fixed, (n, 1))
+        self.weights = lambda n: np.tile(self.env.weights, (n, 1))
         if s.generalist.enabled:
             curriculum = Curriculum(s.generalist, s.env.rewards, s.env.drift, s.learner.gamma)
             self.curriculum = curriculum
@@ -238,6 +260,11 @@ class Trainer:
                     self.report("goal", {"goal": value})
                 elif kind == "exam":
                     self._evaluate(skip, pace, WATCHED)
+                elif kind == "exam every":
+                    self.keep_settings(eval_every=value)
+                    self.next_eval = self.transitions + value
+                elif kind == "rewards":
+                    self._change_goal(value)
                 elif kind == "next track":
                     obs = self._change_track(self._another_track())
                 else:
@@ -271,9 +298,10 @@ class Trainer:
             if self.transitions >= self.next_eval:
                 if self._evaluate(skip) is None:
                     break  # stopped in the middle: it's done again after a resume
-                self.next_eval += s.eval_every
+                self.next_eval += self.settings.eval_every
                 self.exams_here += 1
-                stay = self.settings.new_track == "lap" and self.exams_here < MOST_EXAMS
+                when = self.settings.new_track
+                stay = when == "stay" or (when == "lap" and self.exams_here < MOST_EXAMS)
                 obs = self._change_track(self.env.track if stay else None)
                 context = self.env.context
             if self.transitions >= self.next_checkpoint:
@@ -284,6 +312,9 @@ class Trainer:
         if hurry is not None and unseen and not hurry():
             self._evaluate(hurry, pace, WATCHED)
         self.report("saving", {})
+        if self.best == -np.inf and (self.folder / "best.keras").exists():
+            # the goal changed since the last exam: that driver learned something else
+            self.agent.save_policy(self.folder / "best.keras")
         self.checkpoint()
         self.report("done", {"transitions": self.transitions})
 
@@ -294,6 +325,35 @@ class Trainer:
             self.env.settings = self.env.settings.replace(drift=slides)
             self.env.car_drift[:] = slides
             self.keep_settings(env=self.settings.env.replace(drift=slides))
+
+    def _change_goal(self, rewards: RewardWeights) -> None:
+        """Reward something else from now on. What it remembers counts too: the parts of each
+        reward are kept apart, so old drives are judged by the new goal."""
+        if rewards == self.settings.env.rewards:
+            return
+        # the most laps isn't what every goal is about
+        self.keep_settings(env=self.settings.env.replace(rewards=rewards), best_by="return")
+        self.env.set_rewards(rewards)
+        if self.curriculum is not None:
+            self.curriculum.base = rewards.vector()
+        self.progress.running[:] = 0.0
+        self.best, self.best_laps, self.best_at = (
+            -np.inf,
+            None,
+            None,
+        )  # scores for two goals can't be compared
+        self._save_best()
+
+    def _save_best(self) -> None:
+        (self.folder / "best.json").write_text(json.dumps(self._best()))
+
+    def _best(self) -> dict[str, Any]:
+        return {
+            "best": self.best,
+            "best_laps": self.best_laps,
+            "best_at": self.best_at,
+            "best_car": self.best_car,
+        }
 
     def _practise_on(self, tracks: dict[str, Any]) -> np.ndarray:
         self.keep_settings(**tracks)
@@ -314,9 +374,9 @@ class Trainer:
             self.progress.last_laps.clear()
             if self.settings.new_track == "lap":
                 track = self._another_track()
-        self.progress.running[:] = 0.0
         before = self.env.track
         obs = self.env.reset(track=track)
+        self.progress.restart(self.env.track is not before)
         if self.env.track is not before:
             self.report("moved", {})
         return obs
@@ -405,13 +465,12 @@ class Trainer:
             self.best = -np.inf  # that was with another car: the two can't be compared
         self.best_car = car
         if score > self.best:
-            self.best = score
+            self.best, self.best_laps, self.best_at = score, result.laps, self.transitions
             self.agent.save_policy(self.folder / "best.keras")
-            best = {"best": self.best, "best_car": self.best_car}
-            (self.folder / "best.json").write_text(json.dumps(best))
+            self._save_best()
         if self.curriculum is not None and self.curriculum.advance(result.laps):
             log.info("curriculum: on to stage %d, %s", self.curriculum.stage, self.curriculum.name)
-        self.report("eval", {**row, "best": self.best})
+        self.report("eval", {**row, "best_laps": self.best_laps})
         return result
 
     # --- showing it in the app ---
@@ -441,6 +500,7 @@ class Trainer:
             "transitions": self.transitions,
             "episodes": self.episodes,
             "epsilon": self.exploration,
+            "cleared": self.progress.cleared(),
             "testing": exam is not None,
         }
         self.report("frame", frame)
@@ -450,8 +510,7 @@ class Trainer:
     def checkpoint(self) -> None:
         """Save everything needed to go on later."""
         state: dict[str, Any] = {
-            "best": self.best,
-            "best_car": self.best_car,
+            **self._best(),
             "episodes": self.episodes,
             "next_eval": self.next_eval,
             "next_checkpoint": self.next_checkpoint,
@@ -468,11 +527,12 @@ class Trainer:
     def _resume(self, folder: Path) -> None:
         self.agent.load_state(folder)
         state = json.loads((folder / "trainer.json").read_text())
-        self.best = state["best"]
-        self.best_car = state.get("best_car")
+        best = state
         if (self.folder / "best.json").exists():  # newer than the checkpoint after a crash
             best = json.loads((self.folder / "best.json").read_text())
-            self.best, self.best_car = best["best"], best["best_car"]
+        self.best, self.best_car = best["best"], best.get("best_car")
+        self.best_at = best.get("best_at")
+        self.best_laps = laps_of_best(best, self.settings.best_by)
         self.env.tune(Tuning(**state.get("tuning", {})))
         for name in ("train.csv", "eval.csv"):  # what came after is driven again
             drop_rows_after(self.folder / name, self.transitions)

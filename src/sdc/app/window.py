@@ -29,7 +29,7 @@ from sdc.app.keyboard import Keys, Presses, Steering, gas_room, gentle, steering
 from sdc.app.live_training import STOP_WAIT, LocalTraining
 from sdc.app.loading import DriverLoader
 from sdc.app.menu import BottomMenu
-from sdc.app.panels import GOALS, all_tabs, controls
+from sdc.app.panels import GOALS, all_tabs, controls, goal_name
 from sdc.app.panels.train import TRAIN_STEPS
 from sdc.app.playback import Playback
 from sdc.app.scene import Scene, Timeline
@@ -70,6 +70,8 @@ GOOD_TYRES = 1.1  # friction of the tyres on the car you drive
 UNNAMED = "trained-"  # what a training is called, with the date, until it gets a name
 SURE = 1.5  # seconds before another click on Stop can throw the last minutes away
 TEST_EVERY = 20_000  # steps; often, to see it get better
+SETTLED = 0.4  # seconds after a slider moved that its new value goes to the training
+GAMMA = 0.995  # of the drivers trained here; theirs is in a file that loads TensorFlow
 RANDOM_TRACKS = 32  # how many a training makes for itself
 MOST_OWED = 3  # steps to catch up on; a computer that is slower than that runs slower
 MAX_STEP_TIME = 0.012  # seconds of stepping per tick at "max" speed, so the window stays smooth
@@ -109,6 +111,9 @@ class Window(pyglet.window.Window):
         # training a new driver
         self.train_settings = train_settings
         self.goal: RewardWeights = GOALS["Race"][0]
+        self.goal_sent = self.goal  # what the training is rewarded for now
+        self.goal_changed = 0.0
+        self.test_every = train_settings.eval_every if train_settings else TEST_EVERY
         self.train_tracks = "Random"  # see _practice_tracks
         self.practice_track: Track | None = None  # where the training is, also during an exam
         self.new_track = "exam"  # when practice moves to another one, see TrainSettings
@@ -146,7 +151,7 @@ class Window(pyglet.window.Window):
         self.menu = BottomMenu(all_tabs(self), controls(self))
         self.menu.pinned = lambda: self.draw_tool.active  # the track tools stay while drawing
         self.hud = HudBar()
-        self.train_card = StatsCard("Training", 7)
+        self.train_card = StatsCard("Training", 10)
         self.ui_batch = pyglet.graphics.Batch()
         self.top_batch = pyglet.graphics.Batch()  # the welcome screen, over everything
         self.welcome = Welcome(
@@ -457,9 +462,11 @@ class Window(pyglet.window.Window):
             goal = saved.settings["transitions"]
             longer = [n for n in TRAIN_STEPS if n > saved.steps]
             self.train_steps = goal if goal > saved.steps else longer[0]
+            self.goal = RewardWeights.from_dict(saved.settings["env"]["rewards"])
+            self.test_every = saved.settings["eval_every"]
 
     def _continue_training(self, saved: SavedTraining) -> None:
-        """With its own goal, cars and tracks, and the car it was learning to drive."""
+        """With its own cars and tracks, and the car it was learning to drive."""
         if self.train_steps <= saved.steps:
             self.train_status = f"it has done {saved.steps:,} steps: train for longer"
             return
@@ -473,9 +480,12 @@ class Window(pyglet.window.Window):
             self.train_tracks = "Mine"
             if len(s["track_files"]) == 1:
                 self.train_tracks = "This one"
-        self._follow_new_training(
-            LocalTraining(saved.folder, None, self.speed, {"transitions": self.train_steps})
-        )
+        changes = {"transitions": self.train_steps}
+        training = LocalTraining(saved.folder, None, self.speed, changes)
+        if self.test_every != s["eval_every"]:
+            training.test_every(self.test_every)
+        self.goal_sent = RewardWeights.from_dict(s["env"]["rewards"])
+        self._follow_new_training(training)
 
     def _start_training(self) -> None:
         if self.go_on_with is not None:
@@ -486,9 +496,13 @@ class Window(pyglet.window.Window):
             goal["drift"] = True
         if self.train_together:
             goal |= {"random_start": False, "both_directions": False}
-        changes: dict[str, Any] = {"env": goal, "transitions": self.train_steps}
+        changes: dict[str, Any] = {
+            "env": goal,
+            "transitions": self.train_steps,
+            "eval_every": self.test_every,
+        }
         if self.train_settings is None:
-            changes["eval_every"] = TEST_EVERY
+            changes["best_by"] = "return"  # the best at its goal, not the most laps
         folder = runs_dir() / time.strftime(f"{UNNAMED}%Y%m%d-%H%M%S")
         tracks = self._practice_tracks(folder)
         if tracks is None:
@@ -501,11 +515,13 @@ class Window(pyglet.window.Window):
         base = self.train_settings.env if self.train_settings else EnvSettings()
         self.train_slides = bool(self.goal.drift) or base.drift
         training.change_car(self.tuning, self.train_slides)
+        self.goal_sent = self.goal
         self._follow_new_training(training)
 
     def _follow_new_training(self, training: LocalTraining) -> None:
         self.training, self.unnamed, self.practice_track = training, None, None
         training.pause(self.paused)
+        training.wants = goal_name(self.goal_sent)
         self.train_status = ""
         self._layout_ui()  # the bar at the top makes room for the card
         self.train_card.build(self.ui_batch, None)
@@ -556,6 +572,35 @@ class Window(pyglet.window.Window):
         if self.training is not None and self.training.phase != "test drive":
             self.training.test_now()
 
+    def set_test_every(self, steps: int) -> None:
+        self.test_every = steps
+        if self.training is not None:
+            self.training.test_every(steps)
+
+    def set_goal(self, goal: RewardWeights) -> None:
+        """What a driver is rewarded for, also one that is training. Making crashes cost more
+        can raise the cost of time with it, or a driver learns that parking is cheaper."""
+        gamma = self._gamma()
+        try:
+            goal.check_discount(gamma)
+        except SettingsError:
+            goal = replace(goal, time=goal.crash * (1 - gamma))
+        self.goal, self.goal_changed = goal, time.monotonic()
+
+    def _gamma(self) -> float:
+        if self.go_on_with is not None:
+            s = self.go_on_with.settings
+            return float(s["sac" if s["algorithm"] == "sac" else "agent"]["gamma"])
+        return self.train_settings.learner.gamma if self.train_settings else GAMMA
+
+    def _send_goal(self, training: LocalTraining) -> None:
+        if self.goal == self.goal_sent or time.monotonic() - self.goal_changed < SETTLED:
+            return
+        if self.goal.drift and not self.train_slides:
+            self.set_drift(True)
+        self.goal_sent = self.goal
+        training.reward(self.goal, goal_name(self.goal))
+
     def set_train_steps(self, steps: int) -> None:
         self.train_steps = steps
         if self.training is not None:
@@ -597,6 +642,7 @@ class Window(pyglet.window.Window):
     def _follow_training(self) -> None:
         assert self.training is not None
         before = self.scene
+        self._send_goal(self.training)
         for kind, data in self.training.read():
             if kind == "start":
                 self.scene = replace(self.scene, angles=data["angles"], mount=data["mount"])
@@ -827,7 +873,9 @@ class Window(pyglet.window.Window):
         if (run := self.training) is not None:
             if not self.train_card.built:
                 self.train_card.build(self.ui_batch, None)
-            self.train_card.show("Training", run.phase, run.lines(), run.tests)
+            self.train_card.show(
+                "Training", run.phase, run.lines(), run.tests, run.numbers.get("cleared")
+            )
 
     @property
     def ui_scale(self) -> float:

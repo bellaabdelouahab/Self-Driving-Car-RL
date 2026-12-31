@@ -59,6 +59,7 @@ SLIDERS = {
 }
 CUSTOM, NEW = "Custom", "A new driver"
 TRAIN_STEPS = (250_000, 500_000, 1_000_000, 2_000_000, 5_000_000, FOREVER)
+TEST_STEPS = (5_000, 10_000, 20_000, 50_000, 100_000, 250_000)
 CARS_LEARNING = (1, 4, 16, 64, 256)
 CARS_SHOWN = (None, 1, 4, 16)  # None: all of them
 TRACKS = {
@@ -67,7 +68,7 @@ TRACKS = {
     "Mine": "My tracks",
     "Both": "Random and mine",
 }
-NEW_TRACK = {"exam": "Now and then", "lap": "Once it can lap"}
+NEW_TRACK = {"exam": "After each test", "lap": "Once it can lap", "stay": "Only when I click"}
 
 
 def step_name(steps: int) -> str:
@@ -76,29 +77,41 @@ def step_name(steps: int) -> str:
     return f"{steps / 1e6:g}M steps" if steps >= 1e6 else f"{steps / 1e3:g}k steps"
 
 
+def goal_name(goal: RewardWeights) -> str:
+    return next((name for name, (weights, _) in GOALS.items() if weights == goal), CUSTOM)
+
+
 def train_tab(w: Window) -> Tab:
     names = [*GOALS, CUSTOM]
+    known = w.goal  # the one the sliders show
     about, progress = note(46), note(46, lines=2)
     start = BigButton("Start training", w.toggle_training)
-    hint = "how much each one counts while it learns"
+    hint = "how much each one counts, also while it trains"
     problem = Label(hint, FAINT, size=SMALL)
 
     def goal_index() -> int:
-        same = [i for i, (weights, _) in enumerate(GOALS.values()) if weights == w.goal]
-        return names.index(CUSTOM) if own.on or not same else same[0]
+        return names.index(CUSTOM if own.on else goal_name(w.goal))
 
     def pick(i: int) -> None:
         if names[i] != CUSTOM:  # a custom goal starts from the one picked before
-            w.goal = GOALS[names[i]][0]
-        for name, slider in sliders.items():
-            slider.value = getattr(w.goal, name)
+            w.set_goal(GOALS[names[i]][0])
+        show_goal()
         own.show(names[i] == CUSTOM)
+
+    def show_goal() -> None:
+        nonlocal known
+        known = w.goal
+        for name, slider in sliders.items():
+            slider.set(getattr(w.goal, name))
 
     def setter(name: str) -> Callable[[float], None]:
         def set_weight(value: float) -> None:
             try:
-                w.goal = replace(w.goal, **{name: value})
+                w.set_goal(replace(w.goal, **{name: value}))
                 problem.text, problem.color = hint, FAINT
+                if w.goal.time > (value if name == "time" else known.time):
+                    problem.text = "Hurry follows, or parking would beat crashing"
+                show_goal()
             except SettingsError as e:
                 problem.text, problem.color = str(e)[:70], WARN
 
@@ -146,7 +159,7 @@ def train_tab(w: Window) -> Tab:
 
     own = Shown(
         Column(*sliders.values(), problem),
-        w.goal not in [g for g, _ in GOALS.values()],
+        goal_name(w.goal) == CUSTOM,
         w.menu_changed,
     )
     goal = Pick("Goal", names, goal_index(), pick)
@@ -165,6 +178,9 @@ def train_tab(w: Window) -> Tab:
         if where.offer(places(), place_index()):
             w.menu_changed()
         when.show(w.train_tracks != "This one")
+        if w.goal != known:  # a saved training was picked: it has its own
+            show_goal()
+            own.show(goal_name(w.goal) == CUSTOM)
         goal.set(goal_index())
         about.text = "your own mix: move the sliders"
         if names[goal.index] != CUSTOM:
@@ -192,6 +208,7 @@ def train_tab(w: Window) -> Tab:
             buttons.show(False)
         now = w.saved.index(saved) + 1 if saved in w.saved else 0
         moved = first.offer(starts_with(), now)
+        moved |= tests.offer(list(map(step_name, often_tests())), often_tests().index(w.test_every))
         if length.offer(list(map(step_name, lengths())), lengths().index(w.train_steps)) or moved:
             w.menu_changed()
         if training is None and saved is not None:
@@ -203,7 +220,7 @@ def train_tab(w: Window) -> Tab:
             )
             progress.text = (
                 f"{saved.steps:,} steps done, {record}\n"
-                f"{w.train_status or 'it goes on with the same goal, tracks and car'}"
+                f"{w.train_status or 'it goes on with the same tracks and car'}"
             )
             return
         if training is None:
@@ -226,6 +243,12 @@ def train_tab(w: Window) -> Tab:
         )
         progress.text = f"training for {minutes} min {seconds:02d} s\n{w.train_status or tested}"
 
+    def often_tests() -> list[int]:
+        return sorted({*TEST_STEPS, w.test_every})
+
+    def pick_tests(i: int) -> None:
+        w.set_test_every(often_tests()[i])
+
     def lengths() -> list[int]:
         return sorted({*TRAIN_STEPS, w.train_steps})
 
@@ -241,14 +264,16 @@ def train_tab(w: Window) -> Tab:
     # one step is one car driving for 1/20 of a second
     length = Pick("Train for", list(map(step_name, lengths())),
                   lengths().index(w.train_steps), pick_length)  # fmt: skip
+    tests = Pick("Test it every", list(map(step_name, often_tests())),
+                 often_tests().index(w.test_every), pick_tests)  # fmt: skip
     first = Pick("Start with", starts_with(), 0, pick_start)
     where = Pick("Practise on", places(), place_index(), pick_tracks)
     seen = Pick("Cars you see", [str(n or "All") for n in CARS_SHOWN],
                 CARS_SHOWN.index(w.train_shown), show_cars)  # fmt: skip
-    # a saved training keeps its goal and cars; its track and car can change once it runs
+    # a saved training keeps its cars; all the rest can change, also while it runs
     choose = Shown(first, True, w.menu_changed)
     new = Shown(
-        Column(goal, about, own, car_count(CARS_LEARNING, w.train_cars, learn_with)),
+        car_count(CARS_LEARNING, w.train_cars, learn_with),
         True,
         w.menu_changed,
     )
@@ -264,7 +289,11 @@ def train_tab(w: Window) -> Tab:
     buttons = Shown(now_buttons, False, w.menu_changed)
     live = Shown(Column(where, buttons, top), True, w.menu_changed)
     options = more(w, Column(when, starts(w.train_together, start_together), seen))
-    rest = Shown(Column(choose, new, live, length, Spacer(), start), True, w.menu_changed)
+    rest = Shown(
+        Column(choose, goal, about, own, new, live, tests, length, Spacer(), start),
+        True,
+        w.menu_changed,
+    )
     after = Shown(options, True, w.menu_changed)
     body = Column(ask, rest, progress, after)
     return Tab(

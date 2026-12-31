@@ -5,10 +5,11 @@ from __future__ import annotations
 import math
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from sdc.app import icons
 from sdc.app.driver_card import title
 from sdc.app.widgets import (
     ACCENT,
@@ -17,6 +18,7 @@ from sdc.app.widgets import (
     FACE,
     FAINT,
     FONT,
+    GOOD,
     PAD,
     PANEL,
     RADIUS,
@@ -161,6 +163,8 @@ class HudBar(Widget):
 
 
 MOST_BARS, BARS_TALL = 24, 1.4  # how many, and how tall in rows
+FLAG_TALL = 1.7  # rows, of the part that says how much of the track is solved
+SOLVED = 0.9  # of the tries: time for another track
 
 
 class StatsCard(Widget):
@@ -172,16 +176,26 @@ class StatsCard(Widget):
         self.bars: Sequence[float] = ()
         self.lines: Sequence[tuple[str, str]] = [("", "")] * rows
         self.status = ""
+        self.cleared: float | None = None
+        self.flag: list[Any] = []
+        self.flag_at: tuple[Any, ...] = ()
 
     def measure(self, ui: float) -> tuple[float, float]:
         return self.width * ui, (
-            1.4 + 0.8 * self.rows + BARS_TALL + 0.3
+            1.4 + FLAG_TALL + 0.8 * self.rows + BARS_TALL + 0.3
         ) * ROW * ui + 3.2 * PAD * ui
 
     def show(
-        self, title: str, status: str, lines: Sequence[tuple[str, str]], bars: Sequence[float] = ()
+        self,
+        title: str,
+        status: str,
+        lines: Sequence[tuple[str, str]],
+        bars: Sequence[float] = (),
+        cleared: float | None = None,
     ) -> None:
-        """`bars`: a bar for each, the last ones if there are many."""
+        """`bars`: a bar for each, the last ones if there are many. `cleared`: the share of the
+        tries that got round the track."""
+        self.cleared = cleared
         self.title, self.status, self.lines, self.bars = title, status, lines, bars[-MOST_BARS:]
         self.refresh()
 
@@ -191,6 +205,10 @@ class StatsCard(Widget):
         self._rect(PANEL, order=-1, radius=radius)
         self._label(TEXT, bold=True)
         self._label(ACCENT, bold=True, size=FONT * 0.8)
+        self._label(TEXT)
+        self._label(TEXT, bold=True)
+        self._rect(FACE)
+        self._rect(ACCENT, order=1)
         for _ in range(self.rows):
             self._label(DIM)
             self._label(TEXT)
@@ -201,7 +219,7 @@ class StatsCard(Widget):
         if not self.built:
             return
         edge, face, title, status = self.shapes[:4]
-        cells = self.shapes[4:]
+        cells = self.shapes[8:]
         r, ui = self.rect, self.ui
         pad = 1.6 * PAD * ui
         left, right, top = r.x + pad, r.x + r.w - pad, r.y + r.h - pad
@@ -212,8 +230,9 @@ class StatsCard(Widget):
         status.text, status.font_size = self.status.upper(), FONT * 0.8 * ui
         status.anchor_x = "right"
         status.position = (right, top - 0.4 * ROW * ui, 0)
+        self._show_cleared(left, right, top - 1.5 * ROW * ui)
         for k, (name, value) in enumerate(self.lines[: self.rows]):
-            y = top - (1.4 + 0.8 * k) * ROW * ui
+            y = top - (1.4 + FLAG_TALL + 0.8 * k) * ROW * ui
             label, number = cells[2 * k], cells[2 * k + 1]
             label.text, label.font_size, label.position = name, FONT * ui, (left, y, 0)
             number.text, number.font_size, number.anchor_x = value, FONT * ui, "right"
@@ -224,6 +243,35 @@ class StatsCard(Widget):
             if bar.visible:
                 tall = max(BARS_TALL * ROW * ui * max(self.bars[k], 0) / most, 2 * ui)
                 _fit(bar, Rect(left + k * step, r.y + pad, step * 0.75, tall))
+
+    def _show_cleared(self, left: float, right: float, y: float) -> None:
+        """A flag, the share of the tries that cleared this track, and a bar that fills up."""
+        name, share, empty, full = self.shapes[4:8]
+        ui, part = self.ui, self.cleared or 0.0
+        solved = part >= SOLVED
+        color, size = GOOD if solved else ACCENT, 0.7 * ROW * ui
+        name.text, name.font_size = "Track solved" if solved else "Track cleared", FONT * ui
+        name.position = (left + 1.4 * size, y, 0)
+        share.text = "-" if self.cleared is None else f"{part:.0%}"
+        share.font_size, share.anchor_x, share.position = FONT * ui, "right", (right, y, 0)
+        line = Rect(left, y - 0.75 * ROW * ui, right - left, 4 * ui)
+        _fit(empty, line)
+        _fit(full, Rect(line.x, line.y, line.w * part, line.h))
+        full.color = color
+        if self.flag_at != (left, y, size, color):
+            self._drop_flag()
+            self.flag_at = (left, y, size, color)
+            x = left + size / 2
+            self.flag = icons.draw("tracks", x, y, size, color, self.batch, self._group(1))
+
+    def _drop_flag(self) -> None:
+        for shape in self.flag:
+            shape.delete()
+        self.flag, self.flag_at = [], ()
+
+    def delete(self) -> None:
+        self._drop_flag()
+        super().delete()
 
 
 def hud_info(w: Window) -> HudInfo:

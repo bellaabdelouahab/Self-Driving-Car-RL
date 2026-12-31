@@ -12,13 +12,13 @@ from sdc.app.panels.drive import drive_tab
 from sdc.app.panels.driver import driver_tab
 from sdc.app.panels.settings import help_tab, settings_tab
 from sdc.app.panels.track import track_tab
-from sdc.app.panels.train import GOALS, train_tab
+from sdc.app.panels.train import GOALS, goal_name, train_tab
 from sdc.app.panels.watch import watch_tab
 
 if TYPE_CHECKING:
     from sdc.app.window import Window
 
-__all__ = ["GOALS", "all_tabs", "controls"]
+__all__ = ["GOALS", "all_tabs", "controls", "goal_name"]
 
 
 def all_tabs(w: Window) -> list[Tab]:

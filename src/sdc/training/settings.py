@@ -86,8 +86,9 @@ class TrainSettings(Settings):
     # saved tracks (names in the tracks folder, or paths) trained on with the generated ones;
     # with train_tracks 0, only these
     track_files: tuple[str, ...] = ()
-    # when practice moves to another track: after every exam, or once the driver can lap this one
-    new_track: Literal["exam", "lap"] = "exam"
+    # when practice moves to another track: after every exam, once the driver can lap this one,
+    # or only when asked to
+    new_track: Literal["exam", "lap", "stay"] = "exam"
     # ddqn: 30 discrete actions; sac: continuous controls, the main driver
     algorithm: Literal["ddqn", "sac"] = "ddqn"
     # set: train on the GPU, SAC only (pip install sdc[jax])
@@ -112,7 +113,7 @@ class TrainSettings(Settings):
             raise SettingsError("eval_seconds must be positive")
         if self.train_tracks < 0 or self.train_tracks + len(self.track_files) < 1:
             raise SettingsError("need at least one training track")
-        if self.new_track == "lap" and self.jax is not None:
+        if self.new_track != "exam" and self.jax is not None:
             raise SettingsError("the GPU trainer drives all its tracks at once: no new_track")
         if min(self.eval_every, self.checkpoint_every, self.log_every) < 1:
             raise SettingsError("intervals must be positive")

@@ -24,6 +24,7 @@ from sdc.training.library import tests_of
 
 if TYPE_CHECKING:
     from sdc.simulator.car_condition import Tuning
+    from sdc.simulator.rewards import RewardWeights
     from sdc.training.settings import TrainSettings
     from sdc.training.trainer import Change
 
@@ -130,6 +131,7 @@ class LocalTraining:
         self.saving_since = 0.0
         self.moved_at = -MOVED_SHOWN  # when practice last went to another track
         self.phase = "getting ready"
+        self.wants = ""  # the name of its goal
         self.numbers: dict[str, Any] = {}  # the latest, by the names the trainer uses
         self.tests = [row["laps"] for row in tests_of(folder)]  # laps in each test so far
         self.ended = ""  # how it ended, once it has
@@ -156,7 +158,7 @@ class LocalTraining:
             elif kind == "frame":
                 if not self.saving_since:
                     self.phase = self._doing(data["testing"])
-                for name in ("transitions", "episodes", "epsilon"):
+                for name in ("transitions", "episodes", "epsilon", "cleared"):
                     self.numbers[name] = data[name]
             elif kind == "moved":
                 self.moved_at = time.monotonic()
@@ -165,11 +167,14 @@ class LocalTraining:
             elif kind == "log":
                 self.numbers["laps"] = data["laps"]
             elif kind == "eval":
-                self.numbers["best"] = data["best"]
+                self.numbers["best"] = data["best_laps"]
+                self.numbers["speed"] = max(data["mean_speed"], 0) * 3.6
+                self.numbers["g"] = data["mean_g"]
                 self.tests.append(data["laps"])
                 say(
                     f"{data['transitions']:>11,} steps   test: {max(data['laps'], 0):4.1f} laps, "
-                    f"{data['crash_rate']:4.0%} crashed   best: {max(data['best'], 0):.1f} laps"
+                    f"{data['crash_rate']:4.0%} crashed, {self.numbers['speed']:3.0f} km/h, "
+                    f"{data['mean_g']:.2f} g   best: {max(data['best_laps'], 0):.1f} laps"
                 )
             elif kind == "done":
                 self.ended = f"saved at {data['transitions']:,} steps"
@@ -204,10 +209,13 @@ class LocalTraining:
         if goal and goal < FOREVER and steps != "-":
             steps += f"  ({self.numbers['transitions'] / goal:.0%})"
         return [
+            ("Goal", self.wants),
             ("Steps", steps),
             ("Episodes", show("episodes", "{:,}")),
             ("Laps per episode", show("laps", "{:.1f}")),
             ("Last test", f"{max(self.tests[-1], 0):.1f} laps" if self.tests else "-"),
+            ("Speed in it", show("speed", "{:.0f} km/h")),
+            ("G-force in it", show("g", "{:.2f} g")),
             ("Best test", show("best", "{:.1f} laps")),
             ("Exploration", show("epsilon", "{:.0%}")),
             ("Every test so far", ""),  # over the bars
@@ -229,6 +237,17 @@ class LocalTraining:
     def test_now(self) -> None:
         """Take the exam now; practice goes on after it where it was."""
         self.wishes.put(("exam", None))
+
+    def test_every(self, steps: int) -> None:
+        self.wishes.put(("exam every", steps))
+
+    def reward(self, goal: RewardWeights, name: str) -> None:
+        """Another goal from now on, called `name` in the app."""
+        if self.wants and name != self.wants:
+            say(f"the goal is now: {name}")
+        self.wants = name
+        self.numbers["best"] = None  # that was for the old goal
+        self.wishes.put(("rewards", goal))
 
     def train_for(self, steps: int) -> None:
         """It stops, and saves, after this many steps from its start."""

@@ -11,9 +11,10 @@ from sdc.simulator.car import Car
 from sdc.simulator.car_condition import Tuning
 from sdc.simulator.env import BatchedEnv
 from sdc.simulator.random_tracks import TrackPool
+from sdc.simulator.rewards import RewardWeights
 from sdc.simulator.settings import EnvSettings
 from sdc.training.library import rename_run, saved_trainings
-from sdc.training.trainer import Throttle, Trainer
+from sdc.training.trainer import Progress, Throttle, Trainer
 from test_ddqn import tiny_run
 
 
@@ -44,7 +45,7 @@ def test_trainer_reports_what_the_ui_needs(tmp_path):
     assert frame["x"].shape == frame["laps"].shape == (4,)
     assert frame["scan"].shape == (4, len(got["start"][0]["angles"]))
     assert got["log"][-1]["episodes"] == trainer.episodes > 0
-    assert got["eval"][-1]["best"] == trainer.best
+    assert got["eval"][-1]["best_laps"] == trainer.best_laps
     assert got["done"][0]["transitions"] == trainer.transitions
 
 
@@ -323,3 +324,79 @@ def test_the_beams_on_screen_hold_still_while_the_car_does():
         env.step(np.zeros((2, 3)))
     assert Scene.from_env(env, np.zeros(2)).scan == pytest.approx(before)
     assert np.abs(env.senses.scan - sensed).max() > 0.01  # the driver's reading is never exact
+
+
+def test_the_goal_and_the_exams_can_change_while_it_trains(tmp_path):
+    smooth = RewardWeights(speed=0.2, jerk=1.0, g_force=4.0)
+    trainer = Trainer(tmp_path / "run", tiny_run(transitions=1200))
+    todo = {400: ("rewards", smooth), 600: ("exam every", 200)}
+    exams, learned = [], []
+
+    def changes():
+        due = [at for at in todo if trainer.transitions >= at]
+        return [todo.pop(at) for at in due]
+
+    def report(kind, data):
+        if kind == "eval":
+            exams.append(data["transitions"])
+            learned.append(trainer.weights(1)[0])
+
+    trainer.best, trainer.best_laps = 1000.0, 50.0  # a great score, but for the first goal
+    trainer.run(report=report, changes=changes)
+    assert exams == [800, 1000, 1200]
+    assert np.array_equal(learned[0], smooth.vector())
+    assert np.array_equal(trainer.env.car_weights[0], smooth.vector())
+    assert trainer.best < 1000 and trainer.best_laps < 50
+    again = Trainer(tmp_path / "run")  # and a resumed run goes on like that
+    assert again.settings.env.rewards == smooth and again.settings.eval_every == 200
+    assert np.array_equal(again.weights(1)[0], smooth.vector())
+    assert (again.best, again.best_laps, again.best_at) == (
+        trainer.best,
+        trainer.best_laps,
+        trainer.best_at,
+    )
+    (saved,) = saved_trainings(tmp_path)
+    assert saved.best == trainer.best_laps
+
+
+def test_a_driver_saved_right_after_a_new_goal_is_the_one_that_learns_it(tmp_path):
+    trainer = Trainer(tmp_path / "run", tiny_run(transitions=10**6))
+    trainer._evaluate()
+    file = tmp_path / "run" / "best.keras"
+    file.write_bytes(b"the driver of the old goal")
+    trainer.run(
+        stop=lambda: trainer.transitions >= 300,
+        changes=lambda: [("rewards", RewardWeights(speed=0.9))],
+    )
+    assert file.stat().st_size > 1000 and saved_trainings(tmp_path)[0].best is None
+
+
+def test_a_track_is_cleared_by_the_tries_that_get_all_the_way_round():
+    env = BatchedEnv(Car.builtin(), TrackPool(1, seed=2).tracks[0], EnvSettings(cars=4), seed=0)
+    env.reset()
+    step, progress = env.step(np.zeros((4, 3))), Progress(4)
+
+    def drive(laps, crashed):
+        ended = np.array(crashed, dtype=bool)
+        metres = np.array(laps) * 50.0
+        progress.add(
+            replace(step, episode_progress=metres, terminated=ended, truncated=ended & False), 50.0
+        )
+
+    drive([0.2, 0.3, 0.5, 0.5], [1, 1, 0, 0])
+    assert progress.cleared() is None  # too early to say
+    drive([0.1, 0.1, 1.1, 0.9], [1, 1, 0, 0])
+    assert progress.cleared() == pytest.approx(1 / 5)  # at once, not when that drive ends
+    drive([0.1, 0.1, 2.3, 0.9], [0, 0, 1, 1])  # a crash after its laps is no failed try
+    assert progress.cleared() == pytest.approx(1 / 6)
+    progress.restart(new_track=False)
+    assert progress.cleared() is not None
+    progress.restart(new_track=True)
+    assert progress.cleared() is None
+
+
+def test_practice_can_stay_on_a_track_until_told_to_move(tmp_path):
+    settings = tiny_run(transitions=1800).replace(new_track="stay", train_tracks=4)
+    kinds: list[str] = []
+    Trainer(tmp_path / "run", settings).run(report=lambda kind, data: kinds.append(kind))
+    assert kinds.count("eval") >= 2 and "moved" not in kinds

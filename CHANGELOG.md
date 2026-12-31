@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The goal can change while a driver trains: pick another one, or move the sliders. What it remembers is judged by the new goal too, and its best driver is picked by that goal from then on.
+- Pick how often a training is tested, before it starts or while it runs.
+- The training card shows how many of the last tries got round this track, and says when it is solved. Change track can wait until you click.
 - Train has buttons to move to a new track and to test the driver now, and Practise on lists the tracks you drew. The card says when practice moves to another track.
 - Stop training ends with a last test you can watch, then saves. Click again to skip it.
 - Four new looks for the tracks: a race circuit with gravel traps and a start grid, a city, a gravel road through a forest, and neon at night.
