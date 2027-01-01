@@ -97,8 +97,8 @@ def from_keras(weights: list[np.ndarray], like: Params) -> Params:
 
 class State(NamedTuple):
     actor: Params
-    critics: tuple[Params, Params]
-    targets: tuple[Params, Params]
+    critics: tuple[Params, ...]
+    targets: tuple[Params, ...]
     log_alpha: jax.Array
     actor_opt: Any
     critic_opt: Any
@@ -126,14 +126,17 @@ class SAC:
         controls: int = CONTROLS,
         unit_weights: bool = False,
         atoms: int = 0,
+        critics: int = 2,
     ) -> None:
         """With `final_learning_rate`, the rate falls on a cosine to it over `decay_updates`
         (each optimiser counts its own steps, so resuming carries on along the curve). With
-        `atoms`, the critics give the chance of each of that many returns from -5 to 5."""
+        `atoms`, the critics give the chance of each of that many returns from -5 to 5.
+        More than two `critics` work as two groups: each group averages its own."""
         self.s = settings
         self.inputs, self.controls = inputs, controls
-        self.join = jnp.add if average_critics else jnp.minimum
-        self.share = 0.5 if average_critics else 1.0
+        if critics < 2 or critics % 2:
+            raise ValueError("critics must be an even number, 2 or more")
+        self.critics = critics
         self.entropy_reward, self.unit_weights = entropy_reward, unit_weights
         self.average_critics = average_critics
         self.atoms = jnp.linspace(-MOST, MOST, atoms) if atoms else None
@@ -150,16 +153,16 @@ class SAC:
         self.target_entropy = -float(controls)
 
     def init(self, key: jax.Array) -> State:
-        s, k = self.s, jax.random.split(key, 3)
+        s, k = self.s, jax.random.split(key, 1 + self.critics)
         actor = init_mlp(k[0], self.inputs, 2 * self.controls, s.hidden)
         outputs = 1 if self.atoms is None else len(self.atoms)
         sizes = self.inputs + self.controls, outputs, s.hidden
-        critics = tuple(init_mlp(k[i], *sizes) for i in (1, 2))
+        critics = tuple(init_mlp(k[i], *sizes) for i in range(1, 1 + self.critics))
         if self.unit_weights:
             actor, critics = unit_weights(actor), tuple(unit_weights(c) for c in critics)
         log_alpha = jnp.log(jnp.asarray(s.initial_alpha))
         return State(
-            actor, critics, jax.tree.map(jnp.copy, critics), log_alpha,  # type: ignore[arg-type]
+            actor, critics, jax.tree.map(jnp.copy, critics), log_alpha,
             self.opt.init(actor), self.opt.init(critics), self.opt.init(log_alpha),
         )  # fmt: skip
 
@@ -177,18 +180,26 @@ class SAC:
     def deterministic(actor: Params, x: jax.Array) -> jax.Array:
         return jnp.tanh(jnp.split(mlp(actor, x), 2, axis=-1)[0])
 
-    def _q(self, critics: tuple[Params, Params], x: jax.Array, a: jax.Array) -> jax.Array:
+    def _q(self, critics: tuple[Params, ...], x: jax.Array, a: jax.Array) -> jax.Array:
         xa = jnp.concatenate([x, a], axis=-1)
-        return self.share * self.join(self._value(critics[0], xa), self._value(critics[1], xa))
+        one, two = self._groups([self._value(c, xa) for c in critics])
+        return (one + two) / 2 if self.average_critics else jnp.minimum(one, two)
+
+    def _groups(self, guesses: list[jax.Array]) -> tuple[jax.Array, jax.Array]:
+        """The average of each half of the critics."""
+        half = self.critics // 2
+        return sum(guesses[1:half], guesses[0]) / half, sum(
+            guesses[half + 1 :], guesses[half]
+        ) / half
 
     def _value(self, critic: Params, xa: jax.Array) -> jax.Array:
         out = mlp(critic, xa)
         return out[:, 0] if self.atoms is None else jax.nn.softmax(out) @ self.atoms
 
-    def _chances_next(self, targets: tuple[Params, Params], xa: jax.Array) -> jax.Array:
-        """What the target critics expect together: their mix, or the more careful of the two."""
+    def _chances_next(self, targets: tuple[Params, ...], xa: jax.Array) -> jax.Array:
+        """What the target critics expect together: their mix, or the more careful group."""
         assert self.atoms is not None
-        one, two = (jax.nn.softmax(mlp(t, xa)) for t in targets)
+        one, two = self._groups([jax.nn.softmax(mlp(t, xa)) for t in targets])
         if self.average_critics:
             return (one + two) / 2
         return jnp.where((one @ self.atoms <= two @ self.atoms)[:, None], one, two)
@@ -210,13 +221,13 @@ class SAC:
             y = jax.lax.stop_gradient(share_out(returns, chances, self.atoms))
         xa = jnp.concatenate([b.x, b.action], axis=-1)
 
-        def critic_loss(critics: tuple[Params, Params]) -> tuple[jax.Array, jax.Array]:
+        def critic_loss(critics: tuple[Params, ...]) -> tuple[jax.Array, jax.Array]:
             if self.atoms is not None:
                 guesses = [mlp(c, xa) for c in critics]
                 wrong = sum(-(y * jax.nn.log_softmax(g)).sum(-1).mean() for g in guesses)
                 return jnp.asarray(wrong), jax.nn.softmax(guesses[0]) @ self.atoms
-            q1, q2 = mlp(critics[0], xa)[:, 0], mlp(critics[1], xa)[:, 0]
-            return 0.5 * jnp.mean((q1 - y) ** 2 + (q2 - y) ** 2), q1
+            q = [mlp(c, xa)[:, 0] for c in critics]
+            return 0.5 * jnp.mean(sum(((one - y) ** 2 for one in q[1:]), (q[0] - y) ** 2)), q[0]
 
         (loss, q1), grads = jax.value_and_grad(critic_loss, has_aux=True)(st.critics)
         step, critic_opt = self.opt.update(grads, st.critic_opt, st.critics)

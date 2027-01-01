@@ -44,7 +44,8 @@ class LearnerSettings(Settings):
     unit_weights: bool = False  # keep the hidden weights at a fixed size
     atoms: int = 101  # critics give the chances of this many returns instead of their mean, 0 = no
     first_alpha: float = 0.01  # how much acting at random is worth to begin with
-    careful: bool = False  # believe the lower of the two critics instead of their average
+    critics: int = 2  # how many judge its actions, in two groups
+    careful: bool = False  # believe the lower of the two groups instead of their average
     tau: float = 0.005  # how fast the critics' targets follow them
     average: float = 0.999  # the tested player is a running average of the learning one
 
@@ -53,6 +54,8 @@ class LearnerSettings(Settings):
             raise SettingsError("looks, batch and updates_per_batch must be positive")
         if not 0 < self.last_rate <= 1:
             raise SettingsError("last_rate must be above 0 and at most 1")
+        if self.critics < 2 or self.critics % 2:
+            raise SettingsError("critics must be an even number, 2 or more")
         if self.memory and not 1 <= self.ahead <= self.stretch:
             raise SettingsError("ahead must be from 1 to the length of a stretch")
         if self.memory and (self.looks > 1 or self.batch % self.stretch or self.lead_in < 0):
@@ -114,7 +117,7 @@ class Learner:
             self.inputs + s.memory, sac, s.learning_rate * s.last_rate, lessons,
             average_critics=not s.careful, beta2=0.95,
             entropy_reward=s.entropy_reward, controls=task.actions,
-            unit_weights=s.unit_weights, atoms=s.atoms,
+            unit_weights=s.unit_weights, atoms=s.atoms, critics=s.critics,
         )  # fmt: skip
         # steps of every copy between two updates, or updates after each step
         per_step = n * s.updates_per_batch / s.batch

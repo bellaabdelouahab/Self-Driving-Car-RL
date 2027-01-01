@@ -141,7 +141,9 @@ def test_moving_chances_to_the_atoms_keeps_their_mean() -> None:
     assert np.asarray(share_out(values + 90, chances, atoms))[:, -1] == pytest.approx(1, abs=1e-3)
 
 
-@pytest.mark.parametrize("change", [{}, {"unit_weights": True}, {"atoms": 101}])
+@pytest.mark.parametrize(
+    "change", [{}, {"unit_weights": True}, {"atoms": 101}, {"critics": 6, "atoms": 101}]
+)
 def test_the_critics_find_a_known_value(change) -> None:
     """Reward 1 for the action 0.5 and less further away, one step long."""
     settings = SACSettings(batch_size=256, hidden=(32, 32), learning_rate=3e-3, initial_alpha=0.01)
@@ -159,6 +161,16 @@ def test_the_critics_find_a_known_value(change) -> None:
     if change.get("unit_weights"):
         size = np.linalg.norm(np.asarray(st.critics[0][0]["kernel"]), axis=0)
         assert size == pytest.approx(np.ones(32), abs=1e-4)
+
+
+def test_careful_critics_believe_the_lower_group() -> None:
+    sac = SAC(2, SACSettings(hidden=(8,)), controls=1, critics=4)
+    critics, x, a = sac.init(jax.random.key(0)).critics, jnp.ones((5, 2)), jnp.zeros((5, 1))
+    one, two, three, four = (sac._value(c, jnp.concatenate([x, a], 1)) for c in critics)
+    lower = jnp.minimum((one + two) / 2, (three + four) / 2)
+    assert np.asarray(sac._q(critics, x, a)) == pytest.approx(np.asarray(lower), abs=1e-6)
+    with pytest.raises(ValueError, match="even"):
+        SAC(2, SACSettings(), critics=3)
 
 
 def test_a_saved_player_plays_the_same_again(tmp_path) -> None:
